@@ -549,6 +549,7 @@
      * =========================================================================
      */
     const DEFAULT_SUPABASE_URL = 'https://gsikokcmpbsbndrbsczj.supabase.co';
+    const DEFAULT_SUPABASE_KEY = 'sb_publishable_4hOpeBG3wanUT0ViqBunjQ_FC20Kbj3';
     const LOCAL_KEY = 'presupuesto_pareja_v1';
     const CLOUD_STATE_ID = 'main';
     const SCHEMA_VERSION = 1;
@@ -557,8 +558,8 @@
       const params = new URLSearchParams(location.search);
       if (params.get('local') === '1') return null;
       const url = localStorage.getItem('supabase_url') || DEFAULT_SUPABASE_URL;
-      const key = localStorage.getItem('supabase_publishable_key') || '';
-      if (!url || !key || key.length < 30) return null;
+      const key = localStorage.getItem('supabase_publishable_key') || DEFAULT_SUPABASE_KEY;
+      if (!url || !key || key.length < 30 || key.includes('PEGA_AQUI')) return null;
       return { url, key };
     }
 
@@ -1771,9 +1772,6 @@
               ? 'Sincronización activa con Supabase. Los datos se comparten entre Eli y Miguel.'
               : 'Modo local (sin sincronización). Los datos solo existen en este navegador.'}
           </p>
-          <div class="btn-group" style="margin-bottom:16px;">
-            <button class="btn btn-outline" id="btnResetKey">Cambiar / olvidar Publishable key</button>
-          </div>
           ${admin ? `
             <div class="banner banner-warn" style="margin-bottom:12px;">
               <span>⚠️ Modo administrador activo. Los botones de abajo <strong>afectan a ambos usuarios</strong> si estás en modo nube.</span>
