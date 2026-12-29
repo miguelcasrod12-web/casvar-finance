@@ -43,6 +43,40 @@
       padding-bottom: 84px;
     }
 
+    /* Auth / Setup Overlay */
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 300;
+      background: linear-gradient(135deg, #eff6ff 0%, #f5f3ff 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .auth-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      width: 100%;
+      max-width: 420px;
+      box-shadow: var(--shadow-md);
+    }
+    .auth-title { font-size: 20px; font-weight: 800; margin-bottom: 6px; }
+    .auth-sub { font-size: 13px; color: var(--text-muted); margin-bottom: 18px; }
+    .auth-error {
+      background: var(--danger-soft);
+      border: 1px solid #fecaca;
+      color: #991b1b;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .auth-error.show { display: block; }
+
     /* Header */
     .app-header {
       position: sticky;
@@ -86,9 +120,11 @@
       display: flex;
       align-items: center;
       gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      padding: 4px;
+      padding: 4px 6px;
       border-radius: 999px;
     }
     .user-pill {
@@ -480,36 +516,67 @@
 </head>
 <body>
 
-  <header class="app-header">
-    <div class="header-inner">
-      <div class="brand">
-        <div class="brand-icon">$</div>
-        <div>
-          <h1>Presupuesto Familiar</h1>
-          <span>Eli &amp; Miguel · v0.1 Local</span>
-        </div>
-      </div>
-      <div class="user-switcher" id="userSwitcher" title="Usuario actual (created_by)"></div>
-    </div>
-  </header>
+  <div id="authRoot"></div>
 
-  <nav class="desktop-nav" id="desktopNav"></nav>
-  <main class="container" id="app"></main>
-  <nav class="mobile-nav" id="mobileNav"></nav>
+  <div id="appShell" style="display:none;">
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand">
+          <div class="brand-icon">$</div>
+          <div>
+            <h1>Presupuesto Familiar</h1>
+            <span id="brandSubtitle">Eli &amp; Miguel · v0.2</span>
+          </div>
+        </div>
+        <div class="user-switcher" id="userSwitcher" title="Usuario / sincronización"></div>
+      </div>
+    </header>
+
+    <nav class="desktop-nav" id="desktopNav"></nav>
+    <main class="container" id="app"></main>
+    <nav class="mobile-nav" id="mobileNav"></nav>
+  </div>
 
   <div id="modalRoot"></div>
   <div class="toast-container" id="toastRoot"></div>
 
   <script type="module">
+    import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
     /**
      * =========================================================================
-     * MÓDULO 1: STORE / DATA LAYER (Equivalente a /js/store.js)
-     * Capa de repositorio sobre localStorage lista para migrar a Supabase.
+     * CONFIG SUPABASE
      * =========================================================================
      */
-    const STORAGE_KEY = 'presupuesto_pareja_v1';
+    const DEFAULT_SUPABASE_URL = 'https://gsikokcmpbsbndrbsczj.supabase.co';
+    const LOCAL_KEY = 'presupuesto_pareja_v1';
+    const CLOUD_STATE_ID = 'main';
     const SCHEMA_VERSION = 1;
 
+    function getSupabaseConfig() {
+      const params = new URLSearchParams(location.search);
+      if (params.get('local') === '1') return null;
+      const url = localStorage.getItem('supabase_url') || DEFAULT_SUPABASE_URL;
+      const key = localStorage.getItem('supabase_publishable_key') || '';
+      if (!url || !key || key.length < 30) return null;
+      return { url, key };
+    }
+
+    const isAdminMode = () => new URLSearchParams(location.search).get('admin') === '1';
+
+    let supabaseClient = null;
+    function getSupabaseClient(config) {
+      if (!supabaseClient) {
+        supabaseClient = createClient(config.url, config.key);
+      }
+      return supabaseClient;
+    }
+
+    /**
+     * =========================================================================
+     * MÓDULO 1: STORE / DATA LAYER (Local + Supabase)
+     * =========================================================================
+     */
     const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const todayISO = () => new Date().toISOString().slice(0, 10);
 
@@ -535,16 +602,27 @@
 
     const Repo = {
       state: createEmptyState(),
+      isCloud: false,
+      supabase: null,
+      currentAuthUser: null,
+      currentMember: null,
+      remoteUpdatedAt: null,
+      remoteUpdatedBy: null,
+      syncStatus: 'local', // local | synced | saving | conflict | error
+      lastError: null,
+      _pushQueue: Promise.resolve(),
+      _conflictPromptShown: false,
+      _needsInitialPush: false,
 
-      load() {
+      loadLocal() {
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
+          const raw = localStorage.getItem(LOCAL_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
             this.state = { ...createEmptyState(), ...parsed };
           } else {
             this.state = createEmptyState();
-            this.save();
+            this.saveLocalOnly();
           }
         } catch (err) {
           console.error('Error cargando localStorage:', err);
@@ -553,36 +631,192 @@
         return this.state;
       },
 
-      save() {
+      saveLocalOnly() {
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+          localStorage.setItem(LOCAL_KEY, JSON.stringify(this.state));
         } catch (err) {
           console.error('Error guardando localStorage:', err);
           toast('Error guardando datos en el navegador', 'danger');
         }
       },
 
-      reset() {
-        this.state = createEmptyState();
-        this.save();
+      save(opts = {}) {
+        this.saveLocalOnly();
+        if (this.isCloud) {
+          this.pushCloud(opts);
+        }
       },
 
-      replaceAll(newState) {
-        this.state = { ...createEmptyState(), ...newState };
-        this.save();
+      initCloud(config) {
+        this.supabase = getSupabaseClient(config);
+        this.isCloud = true;
+        this.syncStatus = 'synced';
+      },
+
+      async loadFromCloud() {
+        const sb = this.supabase;
+        let { data: row, error } = await sb
+          .from('workspace_state')
+          .select('data, updated_at, updated_by')
+          .eq('id', CLOUD_STATE_ID)
+          .maybeSingle();
+
+        if (error) throw error;
+
+        if (!row) {
+          const { data: inserted, error: insErr } = await sb
+            .from('workspace_state')
+            .insert({ id: CLOUD_STATE_ID, data: {} })
+            .select('data, updated_at, updated_by')
+            .single();
+          if (insErr) throw insErr;
+          row = inserted;
+        }
+
+        const remoteData = row.data && typeof row.data === 'object' ? row.data : {};
+        let state = createEmptyState();
+
+        if (Object.keys(remoteData).length > 0) {
+          state = { ...state, ...remoteData };
+        } else {
+          // Nube vacía: intentar migrar datos locales de la v0.1 si existen
+          try {
+            const localRaw = localStorage.getItem(LOCAL_KEY);
+            if (localRaw) {
+              const parsed = JSON.parse(localRaw);
+              if (parsed && (parsed.accounts?.length || parsed.quincenas?.length || parsed.expense_templates?.length)) {
+                state = { ...state, ...parsed };
+                this._needsInitialPush = true;
+              }
+            }
+          } catch (_) {}
+        }
+
+        this.state = state;
+        this.remoteUpdatedAt = row.updated_at;
+        this.remoteUpdatedBy = row.updated_by;
+        if (this.currentMember) this.state.current_user_id = this.currentMember.id;
+        this.saveLocalOnly();
+      },
+
+      pushCloud({ force = false } = {}) {
+        if (!this.isCloud || !this.supabase) return Promise.resolve();
+        const run = async () => {
+          const sb = this.supabase;
+          this.syncStatus = 'saving';
+          updateSyncIndicator();
+          try {
+            const { data: remoteRow, error: fetchErr } = await sb
+              .from('workspace_state')
+              .select('updated_at, updated_by')
+              .eq('id', CLOUD_STATE_ID)
+              .maybeSingle();
+            if (fetchErr) throw fetchErr;
+
+            if (
+              !force &&
+              remoteRow &&
+              this.remoteUpdatedAt &&
+              new Date(remoteRow.updated_at).getTime() > new Date(this.remoteUpdatedAt).getTime() + 500
+            ) {
+              this.syncStatus = 'conflict';
+              updateSyncIndicator();
+              if (!this._conflictPromptShown) {
+                this._conflictPromptShown = true;
+                showConflictModal(remoteRow);
+              }
+              return;
+            }
+
+            const { data: savedRow, error: upsertErr } = await sb
+              .from('workspace_state')
+              .upsert({ id: CLOUD_STATE_ID, data: this.state })
+              .select('updated_at, updated_by')
+              .single();
+            if (upsertErr) throw upsertErr;
+
+            this.remoteUpdatedAt = savedRow.updated_at;
+            this.remoteUpdatedBy = savedRow.updated_by;
+            this.syncStatus = 'synced';
+            this.lastError = null;
+            this._conflictPromptShown = false;
+            updateSyncIndicator();
+          } catch (err) {
+            console.error('Error sincronizando con Supabase:', err);
+            this.syncStatus = 'error';
+            this.lastError = err.message || String(err);
+            updateSyncIndicator();
+            toast(`Error al sincronizar: ${this.lastError}`, 'danger');
+          }
+        };
+        this._pushQueue = this._pushQueue.then(run, run);
+        return this._pushQueue;
+      },
+
+      async syncFromCloud(manual = false) {
+        if (!this.isCloud || !this.supabase) return;
+        this.syncStatus = 'saving';
+        updateSyncIndicator();
+        try {
+          const { data: row, error } = await this.supabase
+            .from('workspace_state')
+            .select('data, updated_at, updated_by')
+            .eq('id', CLOUD_STATE_ID)
+            .maybeSingle();
+          if (error) throw error;
+          if (!row) {
+            toast('No hay datos en la nube', 'danger');
+            return;
+          }
+          const remoteData = row.data && typeof row.data === 'object' ? row.data : {};
+          const newState = { ...createEmptyState(), ...remoteData };
+          if (this.currentMember) newState.current_user_id = this.currentMember.id;
+          this.state = newState;
+          this.remoteUpdatedAt = row.updated_at;
+          this.remoteUpdatedBy = row.updated_by;
+          this.saveLocalOnly();
+          this.syncStatus = 'synced';
+          this.lastError = null;
+          this._conflictPromptShown = false;
+          updateSyncIndicator();
+          if (manual) toast('Datos sincronizados', 'success');
+          render();
+        } catch (err) {
+          console.error('Error recargando de Supabase:', err);
+          this.syncStatus = 'error';
+          this.lastError = err.message || String(err);
+          updateSyncIndicator();
+          toast(`Error al recargar: ${this.lastError}`, 'danger');
+        }
+      },
+
+      replaceAll(newState, opts = {}) {
+        const currentUserId = this.currentMember
+          ? this.currentMember.id
+          : (this.state.current_user_id || 'eli');
+        this.state = { ...createEmptyState(), ...newState, current_user_id: currentUserId };
+        this.save(opts);
+      },
+
+      reset(opts = {}) {
+        const currentUserId = this.currentMember
+          ? this.currentMember.id
+          : (this.state.current_user_id || 'eli');
+        this.state = createEmptyState();
+        this.state.current_user_id = currentUserId;
+        this.save(opts);
       }
     };
 
     /**
      * =========================================================================
-     * MÓDULO 2: SEED / DATOS DEMO (Equivalente a /js/seed.js)
+     * MÓDULO 2: SEED / DATOS DEMO
      * =========================================================================
      */
     function buildDemoState() {
       const s = createEmptyState();
       const now = new Date().toISOString();
 
-      // Cuentas
       s.accounts = [
         { id: 'acc_eli_ban', name: 'Bancolombia Eli', owner_id: 'eli', is_exempt: true, tax_rate: 0.004, initial_balance: 1500000, created_at: now },
         { id: 'acc_eli_nu', name: 'Nu Eli', owner_id: 'eli', is_exempt: false, tax_rate: 0.004, initial_balance: 800000, created_at: now },
@@ -590,7 +824,6 @@
         { id: 'acc_mig_neq', name: 'Nequi Miguel', owner_id: 'miguel', is_exempt: false, tax_rate: 0.004, initial_balance: 450000, created_at: now }
       ];
 
-      // Plantillas de gastos
       s.expense_templates = [
         { id: 'tpl_arr', name: 'Arriendo', is_fixed: true, default_amount: 1600000, default_account_id: 'acc_mig_ban', created_by: 'miguel' },
         { id: 'tpl_int', name: 'Internet', is_fixed: true, default_amount: 95000, default_account_id: 'acc_eli_ban', created_by: 'eli' },
@@ -600,13 +833,11 @@
         { id: 'tpl_tra', name: 'Transporte', is_fixed: false, default_amount: null, default_account_id: 'acc_mig_neq', created_by: 'miguel' }
       ];
 
-      // Quincenas: 1 activa (open) y 1 borrador (draft)
       s.quincenas = [
         { id: 'q_open', name: '2Q Dic 2026', status: 'open', start_date: '2026-12-16', end_date: '2026-12-31', created_at: now, closed_at: null },
         { id: 'q_draft', name: '1Q Ene 2027', status: 'draft', start_date: '2027-01-01', end_date: '2027-01-15', created_at: now, closed_at: null }
       ];
 
-      // Saldos iniciales en quincena open
       s.quincena_accounts = s.accounts.map(a => ({
         id: uid('qa'),
         quincena_id: 'q_open',
@@ -618,18 +849,15 @@
         sobrante: 0
       }));
 
-      // Ingresos programados en open
       s.programmed_incomes = [
         { id: 'pi_eli', quincena_id: 'q_open', name: 'Salario Eli', programmed_amount: 2400000, created_by: 'eli' },
         { id: 'pi_mig', quincena_id: 'q_open', name: 'Salario Miguel', programmed_amount: 2800000, created_by: 'miguel' }
       ];
 
-      // Ingresos ejecutados en open
       s.executed_incomes = [
         { id: 'ei_1', quincena_id: 'q_open', account_id: 'acc_eli_ban', programmed_income_id: 'pi_eli', amount: 2400000, executed_at: '2026-12-16', responsible_id: 'eli', created_by: 'eli', description: 'Pago nómina' }
       ];
 
-      // Gastos programados en open
       s.programmed_expenses = [
         { id: 'pe_arr', quincena_id: 'q_open', template_id: 'tpl_arr', name: 'Arriendo', programmed_amount: 1600000, default_account_id: 'acc_mig_ban', created_by: 'miguel' },
         { id: 'pe_int', quincena_id: 'q_open', template_id: 'tpl_int', name: 'Internet', programmed_amount: 95000, default_account_id: 'acc_eli_ban', created_by: 'eli' },
@@ -637,7 +865,6 @@
         { id: 'pe_ser', quincena_id: 'q_open', template_id: 'tpl_ser', name: 'Servicios públicos', programmed_amount: 220000, default_account_id: 'acc_mig_ban', created_by: 'miguel' }
       ];
 
-      // Gastos programados en draft (fijos instanciados)
       s.expense_templates.filter(t => t.is_fixed).forEach(t => {
         s.programmed_expenses.push({
           id: uid('pe'),
@@ -650,14 +877,12 @@
         });
       });
 
-      // Gastos ejecutados en open (incluye uno con 4x1000)
       s.executed_expenses = [
         { id: 'ee_1', quincena_id: 'q_open', account_id: 'acc_eli_ban', programmed_expense_id: 'pe_mer', amount: 320000, executed_at: '2026-12-18', responsible_id: 'miguel', created_by: 'eli', photo_url: null, is_tax: false, related_executed_id: null, description: 'Compra D1 y Fruver' },
         { id: 'ee_2', quincena_id: 'q_open', account_id: 'acc_eli_nu', programmed_expense_id: null, amount: 85000, executed_at: '2026-12-20', responsible_id: 'eli', created_by: 'eli', photo_url: null, is_tax: false, related_executed_id: null, description: 'Cena esporádica' },
         { id: 'ee_2_tax', quincena_id: 'q_open', account_id: 'acc_eli_nu', programmed_expense_id: null, amount: Math.round(85000 * 0.004), executed_at: '2026-12-20', responsible_id: 'eli', created_by: 'eli', photo_url: null, is_tax: true, related_executed_id: 'ee_2', description: '4x1000 automático' }
       ];
 
-      // Transferencia demo (con 4x1000 desde Nequi Miguel)
       s.transfers = [
         { id: 'tr_1', quincena_id: 'q_open', source_account_id: 'acc_mig_neq', dest_account_id: 'acc_eli_ban', amount: 100000, executed_at: '2026-12-21', responsible_id: 'miguel', created_by: 'miguel', description: 'Aporte mercado' }
       ];
@@ -670,7 +895,7 @@
 
     /**
      * =========================================================================
-     * MÓDULO 3: CÁLCULOS Y REGLAS DE NEGOCIO (Equivalente a /js/calc.js)
+     * MÓDULO 3: CÁLCULOS Y REGLAS DE NEGOCIO
      * =========================================================================
      */
     const formatCOP = (val) => {
@@ -735,7 +960,6 @@
         .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
       const disponible_real = opening + incomes - expenses - transfersOut + transfersIn;
-
       return { opening, incomes, expenses, taxExpenses, transfersOut, transfersIn, disponible_real };
     }
 
@@ -859,7 +1083,6 @@
       const q = getQuincena(quincenaId);
       if (!q || q.status !== 'open') return;
 
-      // Calcular y guardar sobrante por cuenta
       const sobrantesByAccount = {};
       Repo.state.accounts.forEach(acc => {
         const sum = calcAccountSummary(q.id, acc.id);
@@ -874,7 +1097,6 @@
       q.status = 'closed';
       q.closed_at = new Date().toISOString();
 
-      // Si existe draft, pasa a open; si no, se crea una nueva open
       let nextOpen = getDraftQuincena();
       if (nextOpen) {
         nextOpen.status = 'open';
@@ -891,13 +1113,11 @@
         Repo.state.quincenas.push(nextOpen);
       }
 
-      // Copiar sobrantes a opening_balance de la siguiente quincena
       Repo.state.accounts.forEach(acc => {
         const qaNext = ensureQuincenaAccount(nextOpen.id, acc.id, sobrantesByAccount[acc.id]);
         qaNext.opening_balance = sobrantesByAccount[acc.id];
       });
 
-      // Crear nuevo draft e instanciar gastos fijos
       if (!getDraftQuincena()) {
         const newDraft = {
           id: uid('q'),
@@ -918,7 +1138,6 @@
     function unlockQuincena(quincenaId) {
       const q = getQuincena(quincenaId);
       if (!q || q.status !== 'closed') return;
-      // Si hay otra open, la pasamos temporalmente a draft si no hay draft
       const currentOpen = getOpenQuincena();
       if (currentOpen && currentOpen.id !== q.id) {
         currentOpen.status = 'draft';
@@ -930,13 +1149,13 @@
 
     /**
      * =========================================================================
-     * MÓDULO 4: UI / RENDERIZADO Y MODALES (Equivalente a /js/ui.js)
+     * MÓDULO 4: UI / RENDERIZADO Y MODALES
      * =========================================================================
      */
     const UIState = {
-      route: 'quincena', // quincena | cuentas | plantillas | historial | config
-      quincenaTab: 'gastos', // gastos | ingresos | ejecutados | transferencias | borrador
-      viewingQuincenaId: null // para historial solo lectura
+      route: 'quincena',
+      quincenaTab: 'gastos',
+      viewingQuincenaId: null
     };
 
     const NAV_ITEMS = [
@@ -953,6 +1172,28 @@
       el.textContent = message;
       document.getElementById('toastRoot').appendChild(el);
       setTimeout(() => el.remove(), 3000);
+    }
+
+    function timeAgo(iso) {
+      if (!iso) return '—';
+      const diff = Math.max(0, Date.now() - new Date(iso).getTime());
+      const s = Math.floor(diff / 1000);
+      if (s < 60) return 'hace instantes';
+      const m = Math.floor(s / 60);
+      if (m < 60) return `hace ${m} min`;
+      const h = Math.floor(m / 60);
+      if (h < 24) return `hace ${h} h`;
+      return new Date(iso).toLocaleDateString();
+    }
+
+    function updateSyncIndicator() {
+      const el = document.getElementById('syncIndicator');
+      if (!el) return;
+      if (!Repo.isCloud) { el.textContent = ''; return; }
+      if (Repo.syncStatus === 'saving') el.textContent = '⏳ Guardando...';
+      else if (Repo.syncStatus === 'conflict') el.textContent = '⚠️ Conflicto';
+      else if (Repo.syncStatus === 'error') el.textContent = '❌ Error sync';
+      else el.textContent = `✅ ${timeAgo(Repo.remoteUpdatedAt)}`;
     }
 
     function openModal(title, bodyHTML, onMount = null) {
@@ -977,33 +1218,77 @@
 
     function closeModal() {
       document.getElementById('modalRoot').innerHTML = '';
+      Repo._conflictPromptShown = false;
+    }
+
+    function showConflictModal(remoteRow) {
+      const updatedByMe = Repo.currentAuthUser && remoteRow.updated_by === Repo.currentAuthUser.id;
+      const when = remoteRow.updated_at ? new Date(remoteRow.updated_at).toLocaleString() : '—';
+      openModal('⚠️ Conflicto de sincronización', `
+        <p style="font-size:14px;margin-bottom:12px;">
+          Hay cambios en la nube más recientes ${updatedByMe ? '(de tu propia sesión en otro dispositivo)' : '(probablemente hechos por tu pareja)'}
+          el <strong>${when}</strong>.
+        </p>
+        <p class="card-subtitle" style="margin-bottom:16px;">
+          Si sobrescribes, tus cambios locales reemplazarán lo que está en la nube para ambos.
+          Si recargas, descartas tus cambios locales recientes y traes la versión de la nube.
+        </p>
+        <div class="btn-group" style="justify-content:flex-end;">
+          <button class="btn btn-outline" id="conflictReload">Recargar de la nube</button>
+          <button class="btn btn-danger" id="conflictOverwrite">Sobrescribir con mis cambios</button>
+        </div>
+      `, (body) => {
+        body.querySelector('#conflictReload').onclick = () => {
+          closeModal();
+          Repo.syncFromCloud(true);
+        };
+        body.querySelector('#conflictOverwrite').onclick = () => {
+          closeModal();
+          Repo._conflictPromptShown = false;
+          Repo.pushCloud({ force: true }).then(() => {
+            toast('Cambios sobrescritos en la nube', 'success');
+          });
+        };
+      });
     }
 
     function renderHeaderAndNav() {
-      // User switcher
-      const sw = document.getElementById('userSwitcher');
-      sw.innerHTML = Repo.state.profiles.map(p => `
-        <button class="user-pill ${Repo.state.current_user_id === p.id ? 'active' : ''}" data-user="${p.id}">
-          ${p.name}
-        </button>
-      `).join('');
-      sw.querySelectorAll('[data-user]').forEach(btn => {
-        btn.onclick = () => {
-          Repo.state.current_user_id = btn.dataset.user;
-          Repo.save();
-          toast(`Usuario actual: ${getProfileName(btn.dataset.user)}`);
-          render();
-        };
-      });
+      const sub = document.getElementById('brandSubtitle');
+      if (sub) sub.textContent = Repo.isCloud ? 'Eli & Miguel · Nube sincronizada' : 'Eli & Miguel · v0.2 Local';
 
-      // Desktop nav
+      const sw = document.getElementById('userSwitcher');
+      if (Repo.isCloud && Repo.currentMember) {
+        sw.innerHTML = `
+          <span class="badge badge-open" title="Sesión iniciada">👤 ${Repo.currentMember.name}</span>
+          <span id="syncIndicator" class="card-subtitle" style="padding:0 4px;font-size:11px;"></span>
+          <button class="btn btn-outline btn-sm" id="btnSyncNow" title="Traer últimos cambios de la nube">🔄 Sincronizar</button>
+          <button class="btn btn-ghost btn-sm" id="btnLogout">Salir</button>
+        `;
+        document.getElementById('btnSyncNow').onclick = () => Repo.syncFromCloud(true);
+        document.getElementById('btnLogout').onclick = doLogout;
+        updateSyncIndicator();
+      } else {
+        sw.innerHTML = Repo.state.profiles.map(p => `
+          <button class="user-pill ${Repo.state.current_user_id === p.id ? 'active' : ''}" data-user="${p.id}">
+            ${p.name}
+          </button>
+        `).join('');
+        sw.querySelectorAll('[data-user]').forEach(btn => {
+          btn.onclick = () => {
+            Repo.state.current_user_id = btn.dataset.user;
+            Repo.save();
+            toast(`Usuario actual: ${getProfileName(btn.dataset.user)}`);
+            render();
+          };
+        });
+      }
+
       document.getElementById('desktopNav').innerHTML = NAV_ITEMS.map(item => `
         <button class="nav-btn ${UIState.route === item.id ? 'active' : ''}" data-route="${item.id}">
           <span>${item.icon}</span> ${item.label}
         </button>
       `).join('');
 
-      // Mobile nav
       document.getElementById('mobileNav').innerHTML = NAV_ITEMS.map(item => `
         <button class="mob-btn ${UIState.route === item.id ? 'active' : ''}" data-route="${item.id}">
           <span class="mob-icon">${item.icon}</span>
@@ -1024,16 +1309,17 @@
     function renderQuincenaView() {
       const openQ = UIState.viewingQuincenaId ? getQuincena(UIState.viewingQuincenaId) : getOpenQuincena();
       const draftQ = getDraftQuincena();
+      const canUseDemo = !Repo.isCloud || isAdminMode();
 
       if (!openQ) {
         return `
           <div class="card">
             <div class="empty">
               <p><strong>No hay una quincena activa.</strong></p>
-              <p class="help-text" style="margin:8px 0 16px;">Crea una nueva quincena manualmente o carga los datos demo para probar la aplicación.</p>
+              <p class="help-text" style="margin:8px 0 16px;">Crea una nueva quincena manualmente${canUseDemo ? ' o carga los datos demo para probar la aplicación' : ''}.</p>
               <div class="btn-group" style="justify-content:center;">
                 <button class="btn btn-primary" id="btnNewQuincena">+ Nueva quincena</button>
-                <button class="btn btn-outline" id="btnLoadDemoQuick">Cargar datos demo</button>
+                ${canUseDemo ? `<button class="btn btn-outline" id="btnLoadDemoQuick">Cargar datos demo</button>` : ''}
               </div>
             </div>
           </div>
@@ -1299,823 +1585,4 @@
                   <div class="item-row">
                     <div class="item-top">
                       <div>
-                        <div class="item-title">${getAccount(t.source_account_id)?.name || 'Origen'} → ${getAccount(t.dest_account_id)?.name || 'Destino'}</div>
-                        <div class="item-meta">${t.executed_at} · Resp: ${getProfileName(t.responsible_id)} ${t.description ? `· ${t.description}` : ''}</div>
-                      </div>
-                      <div style="text-align:right;">
-                        <div class="item-amount">${formatCOP(t.amount)}</div>
-                        ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" data-del-tr="${t.id}">Deshacer</button>` : ''}
-                      </div>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            `}
-          </div>
-        `;
-      }
-
-      if (UIState.quincenaTab === 'borrador' && draftQ) {
-        const list = Repo.state.programmed_expenses.filter(pe => pe.quincena_id === draftQ.id);
-        html += `
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <span class="card-title">Borrador siguiente: ${draftQ.name}</span>
-                <div class="card-subtitle">Los gastos fijos se instancian aquí automáticamente al cerrar la quincena activa.</div>
-              </div>
-              <button class="btn btn-primary btn-sm" id="btnNewDraftExp">+ Agregar al borrador</button>
-            </div>
-            ${list.length === 0 ? `<div class="empty">El borrador está vacío.</div>` : `
-              <div class="item-list">
-                ${list.map(pe => `
-                  <div class="item-row">
-                    <div class="item-top">
-                      <div>
-                        <div class="item-title">${pe.name} <span class="badge badge-draft">borrador</span></div>
-                        <div class="item-meta">${pe.default_account_id ? `Sugerida: ${getAccount(pe.default_account_id)?.name}` : 'Sin cuenta sugerida'}</div>
-                      </div>
-                      <div style="text-align:right;">
-                        <div class="item-amount">${formatCOP(pe.programmed_amount)}</div>
-                        <div class="btn-group" style="margin-top:4px;justify-content:flex-end;">
-                          <button class="btn btn-outline btn-sm" data-edit-pe="${pe.id}">Editar monto</button>
-                          <button class="btn btn-ghost btn-sm" data-del-pe="${pe.id}">🗑️</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            `}
-          </div>
-        `;
-      }
-
-      return html;
-    }
-
-    /* ---------------- VISTA: CUENTAS ---------------- */
-    function renderCuentasView() {
-      const openQ = getOpenQuincena();
-      const accs = Repo.state.accounts;
-      return `
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Cuentas (${accs.length})</h2>
-              <div class="card-subtitle">Un propietario por cuenta. El 4x1000 aplica solo a cuentas no exentas.</div>
-            </div>
-            <button class="btn btn-primary btn-sm" id="btnNewAccount">+ Nueva cuenta</button>
-          </div>
-          ${accs.length === 0 ? `<div class="empty">No hay cuentas creadas todavía.</div>` : `
-            <div class="grid grid-2">
-              ${accs.map(acc => {
-                const sum = openQ ? calcAccountSummary(openQ.id, acc.id) : { opening: acc.initial_balance, incomes: 0, expenses: 0, taxExpenses: 0, disponible_real: acc.initial_balance };
-                return `
-                  <div class="item-row">
-                    <div class="item-top">
-                      <div>
-                        <div class="item-title">${acc.name}</div>
-                        <div class="item-meta">
-                          Propietario: <strong>${getProfileName(acc.owner_id)}</strong>
-                          · ${acc.is_exempt ? '<span class="text-success">Exenta 4x1000</span>' : `Tasa: ${(acc.tax_rate * 100).toFixed(2)}%`}
-                        </div>
-                      </div>
-                      <button class="btn btn-ghost btn-sm" data-edit-acc="${acc.id}">Editar</button>
-                    </div>
-                    <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:baseline;">
-                      <span class="card-subtitle">Disponible real ${openQ ? `(${openQ.name})` : ''}</span>
-                      <span class="item-amount" style="font-size:18px;color:var(--primary);">${formatCOP(sum.disponible_real)}</span>
-                    </div>
-                    <div class="card-subtitle" style="margin-top:4px;">
-                      Inicial: ${formatCOP(sum.opening)} · +Ing: ${formatCOP(sum.incomes)} · -Gastos: ${formatCOP(sum.expenses)}
-                      ${sum.taxExpenses > 0 ? ` (4x1000: ${formatCOP(sum.taxExpenses)})` : ''}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </div>
-      `;
-    }
-
-    /* ---------------- VISTA: PLANTILLAS ---------------- */
-    function renderPlantillasView() {
-      const list = Repo.state.expense_templates;
-      return `
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Plantillas de gasto (${list.length})</h2>
-              <div class="card-subtitle">Los gastos marcados como fijos se auto-programan en cada borrador al cerrar una quincena.</div>
-            </div>
-            <button class="btn btn-primary btn-sm" id="btnNewTemplate">+ Nueva plantilla</button>
-          </div>
-          ${list.length === 0 ? `<div class="empty">No hay plantillas guardadas.</div>` : `
-            <div class="item-list">
-              ${list.map(t => `
-                <div class="item-row">
-                  <div class="item-top">
-                    <div>
-                      <div class="item-title">
-                        ${t.name}
-                        ${t.is_fixed ? '<span class="badge badge-fixed">Fijo</span>' : '<span class="badge badge-draft">Variable</span>'}
-                      </div>
-                      <div class="item-meta">
-                        Monto default: ${t.default_amount !== null ? formatCOP(t.default_amount) : 'No definido'}
-                        · Cuenta sugerida: ${t.default_account_id ? getAccount(t.default_account_id)?.name : 'Ninguna'}
-                      </div>
-                    </div>
-                    <button class="btn btn-ghost btn-sm" data-del-tpl="${t.id}">🗑️</button>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          `}
-        </div>
-      `;
-    }
-
-    /* ---------------- VISTA: HISTORIAL ---------------- */
-    function renderHistorialView() {
-      const closed = Repo.state.quincenas.filter(q => q.status === 'closed');
-      return `
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Historial de quincenas cerradas (${closed.length})</h2>
-              <div class="card-subtitle">Solo lectura. Puedes desbloquear una quincena si necesitas corregirla.</div>
-            </div>
-            <button class="btn btn-outline btn-sm" id="btnNewQuincenaHist">+ Nueva quincena</button>
-          </div>
-          ${closed.length === 0 ? `<div class="empty">Aún no hay quincenas cerradas.</div>` : `
-            <div class="item-list">
-              ${closed.map(q => {
-                const totals = calcQuincenaTotals(q.id);
-                return `
-                  <div class="item-row">
-                    <div class="item-top">
-                      <div>
-                        <div class="item-title">${q.name} <span class="badge badge-closed">cerrada</span></div>
-                        <div class="item-meta">Sobrante global: <strong>${formatCOP(totals.globalDisponible)}</strong> · Ejecutado: ${formatCOP(totals.globalExpenses)}</div>
-                      </div>
-                      <div class="btn-group">
-                        <button class="btn btn-outline btn-sm" data-view-q="${q.id}">Ver</button>
-                        <button class="btn btn-warning btn-sm" data-unlock-q="${q.id}">Desbloquear</button>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </div>
-      `;
-    }
-
-    /* ---------------- VISTA: CONFIGURACIÓN ---------------- */
-    function renderConfigView() {
-      return `
-        <div class="card">
-          <h2 class="card-title" style="margin-bottom:6px;">Configuración y datos</h2>
-          <p class="card-subtitle" style="margin-bottom:16px;">Versión v0.1 con persistencia en <code>localStorage</code>. Sin autenticación real ni subida de fotos.</p>
-          <div class="btn-group">
-            <button class="btn btn-primary" id="btnLoadDemo">Cargar datos demo</button>
-            <button class="btn btn-danger" id="btnClearDemo">Borrar todos los datos</button>
-          </div>
-        </div>
-      `;
-    }
-
-    /* ---------------- MODALES ---------------- */
-    function showNewAccountModal(existing = null) {
-      openModal(existing ? 'Editar cuenta' : 'Nueva cuenta', `
-        <form id="accForm">
-          <div class="form-group">
-            <label class="form-label">Nombre de la cuenta</label>
-            <input class="form-control" name="name" required value="${existing?.name || ''}" placeholder="Ej. Bancolombia Eli" />
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Propietario</label>
-              <select class="form-control" name="owner_id">
-                ${Repo.state.profiles.map(p => `<option value="${p.id}" ${existing?.owner_id === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Saldo inicial (COP)</label>
-              <input class="form-control" type="number" step="1" name="initial_balance" value="${existing?.initial_balance ?? 0}" />
-            </div>
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Tasa 4x1000</label>
-              <input class="form-control" type="number" step="0.0001" name="tax_rate" value="${existing?.tax_rate ?? 0.004}" />
-            </div>
-            <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:8px;">
-              <label class="checkbox-label">
-                <input type="checkbox" name="is_exempt" ${existing?.is_exempt ? 'checked' : ''} /> Exenta de 4x1000
-              </label>
-            </div>
-          </div>
-          <button class="btn btn-primary" style="width:100%;" type="submit">${existing ? 'Guardar cambios' : 'Crear cuenta'}</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#accForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          if (existing) {
-            existing.name = fd.get('name').trim();
-            existing.owner_id = fd.get('owner_id');
-            existing.initial_balance = Math.round(Number(fd.get('initial_balance')) || 0);
-            existing.tax_rate = Number(fd.get('tax_rate')) || 0.004;
-            existing.is_exempt = fd.get('is_exempt') === 'on';
-          } else {
-            const newAcc = {
-              id: uid('acc'),
-              name: fd.get('name').trim(),
-              owner_id: fd.get('owner_id'),
-              initial_balance: Math.round(Number(fd.get('initial_balance')) || 0),
-              tax_rate: Number(fd.get('tax_rate')) || 0.004,
-              is_exempt: fd.get('is_exempt') === 'on',
-              created_at: new Date().toISOString()
-            };
-            Repo.state.accounts.push(newAcc);
-            const openQ = getOpenQuincena();
-            if (openQ) ensureQuincenaAccount(openQ.id, newAcc.id, newAcc.initial_balance);
-          }
-          Repo.save();
-          closeModal();
-          toast('Cuenta guardada', 'success');
-          render();
-        };
-      });
-    }
-
-    function showNewTemplateModal() {
-      openModal('Nueva plantilla de gasto', `
-        <form id="tplForm">
-          <div class="form-group">
-            <label class="form-label">Nombre</label>
-            <input class="form-control" name="name" required placeholder="Ej. Arriendo" />
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Monto default (opcional)</label>
-              <input class="form-control" type="number" step="1" name="default_amount" placeholder="Vacío si varía" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Cuenta sugerida</label>
-              <select class="form-control" name="default_account_id">
-                <option value="">Ninguna</option>
-                ${Repo.state.accounts.map(a => `<option value="${a.id}">${a.name}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="checkbox-label">
-              <input type="checkbox" name="is_fixed" checked /> Gasto fijo (auto-programar en cada borrador)
-            </label>
-          </div>
-          <button class="btn btn-primary" style="width:100%;" type="submit">Guardar plantilla</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#tplForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          Repo.state.expense_templates.push({
-            id: uid('tpl'),
-            name: fd.get('name').trim(),
-            is_fixed: fd.get('is_fixed') === 'on',
-            default_amount: fd.get('default_amount') ? Math.round(Number(fd.get('default_amount'))) : null,
-            default_account_id: fd.get('default_account_id') || null,
-            created_by: Repo.state.current_user_id
-          });
-          Repo.save();
-          closeModal();
-          toast('Plantilla creada', 'success');
-          render();
-        };
-      });
-    }
-
-    function showNewQuincenaModal(existing = null) {
-      openModal(existing ? 'Editar quincena' : 'Nueva quincena', `
-        <form id="qForm">
-          <div class="form-group">
-            <label class="form-label">Nombre</label>
-            <input class="form-control" name="name" required value="${existing?.name || ''}" placeholder="Ej. 1Q Ene 2027" />
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Fecha inicio (opcional)</label>
-              <input class="form-control" type="date" name="start_date" value="${existing?.start_date || ''}" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Fecha fin (opcional)</label>
-              <input class="form-control" type="date" name="end_date" value="${existing?.end_date || ''}" />
-            </div>
-          </div>
-          <button class="btn btn-primary" style="width:100%;" type="submit">${existing ? 'Guardar' : 'Crear quincena'}</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#qForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          if (existing) {
-            existing.name = fd.get('name').trim();
-            existing.start_date = fd.get('start_date') || '';
-            existing.end_date = fd.get('end_date') || '';
-          } else {
-            const hasOpen = !!getOpenQuincena();
-            const q = {
-              id: uid('q'),
-              name: fd.get('name').trim(),
-              status: hasOpen ? 'draft' : 'open',
-              start_date: fd.get('start_date') || '',
-              end_date: fd.get('end_date') || '',
-              created_at: new Date().toISOString(),
-              closed_at: null
-            };
-            Repo.state.quincenas.push(q);
-            if (!hasOpen) {
-              Repo.state.accounts.forEach(a => ensureQuincenaAccount(q.id, a.id, a.initial_balance));
-            } else {
-              instantiateFixedExpenses(q.id);
-            }
-          }
-          Repo.save();
-          closeModal();
-          toast('Quincena guardada', 'success');
-          render();
-        };
-      });
-    }
-
-    function showProgramExpenseModal(quincenaId, existing = null) {
-      openModal(existing ? 'Editar gasto programado' : 'Programar gasto', `
-        <form id="peForm">
-          ${!existing ? `
-            <div class="form-group">
-              <label class="form-label">Plantilla (opcional)</label>
-              <select class="form-control" id="tplSelect">
-                <option value="">— Escribir nuevo —</option>
-                ${Repo.state.expense_templates.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}
-              </select>
-            </div>
-          ` : ''}
-          <div class="form-group">
-            <label class="form-label">Nombre</label>
-            <input class="form-control" name="name" id="peName" required value="${existing?.name || ''}" />
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Monto programado (COP)</label>
-              <input class="form-control" type="number" step="1" name="programmed_amount" id="peAmount" required value="${existing?.programmed_amount ?? ''}" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Cuenta sugerida</label>
-              <select class="form-control" name="default_account_id" id="peAcc">
-                <option value="">Ninguna</option>
-                ${Repo.state.accounts.map(a => `<option value="${a.id}" ${existing?.default_account_id === a.id ? 'selected' : ''}>${a.name}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <button class="btn btn-primary" style="width:100%;" type="submit">Guardar</button>
-        </form>
-      `, (body) => {
-        const sel = body.querySelector('#tplSelect');
-        if (sel) {
-          sel.onchange = () => {
-            const t = Repo.state.expense_templates.find(x => x.id === sel.value);
-            if (t) {
-              body.querySelector('#peName').value = t.name;
-              if (t.default_amount !== null) body.querySelector('#peAmount').value = t.default_amount;
-              if (t.default_account_id) body.querySelector('#peAcc').value = t.default_account_id;
-            }
-          };
-        }
-        body.querySelector('#peForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          if (existing) {
-            existing.name = fd.get('name').trim();
-            existing.programmed_amount = Math.round(Number(fd.get('programmed_amount')) || 0);
-            existing.default_account_id = fd.get('default_account_id') || null;
-          } else {
-            Repo.state.programmed_expenses.push({
-              id: uid('pe'),
-              quincena_id: quincenaId,
-              template_id: sel?.value || null,
-              name: fd.get('name').trim(),
-              programmed_amount: Math.round(Number(fd.get('programmed_amount')) || 0),
-              default_account_id: fd.get('default_account_id') || null,
-              created_by: Repo.state.current_user_id
-            });
-          }
-          Repo.save();
-          closeModal();
-          toast('Gasto programado guardado', 'success');
-          render();
-        };
-      });
-    }
-
-    function showExecuteExpenseModal(quincenaId, programmedExpense = null) {
-      if (Repo.state.accounts.length === 0) {
-        toast('Primero crea al menos una cuenta', 'danger');
-        return;
-      }
-      const defaultAcc = programmedExpense?.default_account_id || Repo.state.accounts[0].id;
-      const defaultAmt = programmedExpense ? calcProgrammedExpenseStatus(programmedExpense).pending : '';
-      openModal(programmedExpense ? `Ejecutar: ${programmedExpense.name}` : 'Ejecutar gasto esporádico', `
-        <form id="eeForm">
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Cuenta</label>
-              <select class="form-control" name="account_id" required>
-                ${Repo.state.accounts.map(a => `<option value="${a.id}" ${a.id === defaultAcc ? 'selected' : ''}>${a.name} (${getProfileName(a.owner_id)})${a.is_exempt ? '' : ' · 4x1000'}</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Responsable</label>
-              <select class="form-control" name="responsible_id">
-                ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === Repo.state.current_user_id ? 'selected' : ''}>${p.name}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Monto (COP)</label>
-              <input class="form-control" type="number" step="1" name="amount" required value="${defaultAmt}" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Fecha</label>
-              <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Descripción</label>
-            <input class="form-control" name="description" placeholder="Ej. Pago por PSE" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">Foto / Soporte (Fase posterior)</label>
-            <input class="form-control" type="file" disabled />
-          </div>
-          <button class="btn btn-primary" style="width:100%;" type="submit">Registrar ejecución</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#eeForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          const id = uid('ee');
-          const account_id = fd.get('account_id');
-          const amount = Math.round(Number(fd.get('amount')) || 0);
-          const executed_at = fd.get('executed_at') || todayISO();
-          const responsible_id = fd.get('responsible_id');
-          const description = fd.get('description').trim();
-
-          Repo.state.executed_expenses.push({
-            id,
-            quincena_id: quincenaId,
-            account_id,
-            programmed_expense_id: programmedExpense?.id || null,
-            amount,
-            executed_at,
-            responsible_id,
-            created_by: Repo.state.current_user_id,
-            photo_url: null,
-            is_tax: false,
-            related_executed_id: null,
-            description
-          });
-          maybeCreateTax(quincenaId, account_id, amount, executed_at, responsible_id, id, programmedExpense?.name || description || 'gasto');
-          Repo.save();
-          closeModal();
-          toast('Gasto ejecutado', 'success');
-          render();
-        };
-      });
-    }
-
-    function showProgramIncomeModal(quincenaId) {
-      openModal('Programar ingreso', `
-        <form id="piForm">
-          <div class="form-group">
-            <label class="form-label">Nombre</label>
-            <input class="form-control" name="name" required placeholder="Ej. Salario Eli" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">Monto programado (COP)</label>
-            <input class="form-control" type="number" step="1" name="programmed_amount" required />
-          </div>
-          <button class="btn btn-success" style="width:100%;" type="submit">Guardar</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#piForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          Repo.state.programmed_incomes.push({
-            id: uid('pi'),
-            quincena_id: quincenaId,
-            name: fd.get('name').trim(),
-            programmed_amount: Math.round(Number(fd.get('programmed_amount')) || 0),
-            created_by: Repo.state.current_user_id
-          });
-          Repo.save();
-          closeModal();
-          toast('Ingreso programado', 'success');
-          render();
-        };
-      });
-    }
-
-    function showExecuteIncomeModal(quincenaId, programmedIncome = null) {
-      if (Repo.state.accounts.length === 0) {
-        toast('Primero crea al menos una cuenta', 'danger');
-        return;
-      }
-      const defaultAmt = programmedIncome ? calcProgrammedIncomeStatus(programmedIncome).pending : '';
-      openModal(programmedIncome ? `Registrar ingreso: ${programmedIncome.name}` : 'Registrar ingreso', `
-        <form id="eiForm">
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Cuenta destino</label>
-              <select class="form-control" name="account_id" required>
-                ${Repo.state.accounts.map(a => `<option value="${a.id}">${a.name} (${getProfileName(a.owner_id)})</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Responsable</label>
-              <select class="form-control" name="responsible_id">
-                ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === Repo.state.current_user_id ? 'selected' : ''}>${p.name}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Monto (COP)</label>
-              <input class="form-control" type="number" step="1" name="amount" required value="${defaultAmt}" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Fecha</label>
-              <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Descripción</label>
-            <input class="form-control" name="description" />
-          </div>
-          <button class="btn btn-success" style="width:100%;" type="submit">Registrar ingreso</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#eiForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          Repo.state.executed_incomes.push({
-            id: uid('ei'),
-            quincena_id: quincenaId,
-            account_id: fd.get('account_id'),
-            programmed_income_id: programmedIncome?.id || null,
-            amount: Math.round(Number(fd.get('amount')) || 0),
-            executed_at: fd.get('executed_at') || todayISO(),
-            responsible_id: fd.get('responsible_id'),
-            created_by: Repo.state.current_user_id,
-            description: fd.get('description').trim()
-          });
-          Repo.save();
-          closeModal();
-          toast('Ingreso registrado', 'success');
-          render();
-        };
-      });
-    }
-
-    function showTransferModal(quincenaId) {
-      if (Repo.state.accounts.length < 2) {
-        toast('Necesitas al menos 2 cuentas para transferir', 'danger');
-        return;
-      }
-      openModal('Transferir entre cuentas', `
-        <form id="trForm">
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Origen</label>
-              <select class="form-control" name="source_account_id">
-                ${Repo.state.accounts.map(a => `<option value="${a.id}">${a.name}${a.is_exempt ? '' : ' · 4x1000'}</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Destino</label>
-              <select class="form-control" name="dest_account_id">
-                ${Repo.state.accounts.map((a, i) => `<option value="${a.id}" ${i === 1 ? 'selected' : ''}>${a.name}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Monto (COP)</label>
-              <input class="form-control" type="number" step="1" name="amount" required />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Fecha</label>
-              <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Descripción</label>
-            <input class="form-control" name="description" />
-          </div>
-          <button class="btn btn-primary" style="width:100%;" type="submit">Transferir</button>
-        </form>
-      `, (body) => {
-        body.querySelector('#trForm').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
-          const source_account_id = fd.get('source_account_id');
-          const dest_account_id = fd.get('dest_account_id');
-          if (source_account_id === dest_account_id) {
-            toast('La cuenta origen y destino deben ser distintas', 'danger');
-            return;
-          }
-          const id = uid('tr');
-          const amount = Math.round(Number(fd.get('amount')) || 0);
-          const executed_at = fd.get('executed_at') || todayISO();
-          Repo.state.transfers.push({
-            id,
-            quincena_id: quincenaId,
-            source_account_id,
-            dest_account_id,
-            amount,
-            executed_at,
-            responsible_id: Repo.state.current_user_id,
-            created_by: Repo.state.current_user_id,
-            description: fd.get('description').trim()
-          });
-          maybeCreateTax(quincenaId, source_account_id, amount, executed_at, Repo.state.current_user_id, id, 'transferencia');
-          Repo.save();
-          closeModal();
-          toast('Transferencia realizada', 'success');
-          render();
-        };
-      });
-    }
-
-    function showConfirmModal(title, message, onConfirm, btnText = 'Confirmar', btnClass = 'btn-danger') {
-      openModal(title, `
-        <p style="font-size:14px;margin-bottom:18px;color:var(--text);">${message}</p>
-        <div class="btn-group" style="justify-content:flex-end;">
-          <button class="btn btn-outline" id="cancelConfirm">Cancelar</button>
-          <button class="btn ${btnClass}" id="okConfirm">${btnText}</button>
-        </div>
-      `, (body) => {
-        body.querySelector('#cancelConfirm').onclick = closeModal;
-        body.querySelector('#okConfirm').onclick = () => {
-          closeModal();
-          onConfirm();
-        };
-      });
-    }
-
-    /* ---------------- BINDINGS ---------------- */
-    function bindEvents() {
-      const openQ = UIState.viewingQuincenaId ? getQuincena(UIState.viewingQuincenaId) : getOpenQuincena();
-      const draftQ = getDraftQuincena();
-
-      document.querySelectorAll('[data-qtab]').forEach(b => {
-        b.onclick = () => { UIState.quincenaTab = b.dataset.qtab; render(); };
-      });
-
-      const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
-
-      on('btnNewQuincena', () => showNewQuincenaModal());
-      on('btnNewQuincenaHist', () => showNewQuincenaModal());
-      on('btnEditQuincena', () => showNewQuincenaModal(openQ));
-      on('btnExecSporadic', () => showExecuteExpenseModal(openQ.id));
-      on('btnExecIncome', () => showExecuteIncomeModal(openQ.id));
-      on('btnTransfer', () => showTransferModal(openQ.id));
-      on('btnTransfer2', () => showTransferModal(openQ.id));
-      on('btnNewProgExp', () => showProgramExpenseModal(openQ.id));
-      on('btnNewDraftExp', () => showProgramExpenseModal(draftQ.id));
-      on('btnNewProgInc', () => showProgramIncomeModal(openQ.id));
-      on('btnNewAccount', () => showNewAccountModal());
-      on('btnNewTemplate', () => showNewTemplateModal());
-
-      on('btnCloseQuincena', () => {
-        showConfirmModal(
-          `Cerrar "${openQ.name}"`,
-          'Al cerrar la quincena se bloquearán los movimientos, se copiará el sobrante por cuenta a la siguiente quincena y el borrador pasará a activa.',
-          () => { closeQuincena(openQ.id); toast('Quincena cerrada', 'success'); render(); },
-          'Cerrar quincena',
-          'btn-danger'
-        );
-      });
-
-      on('btnUnlockCurrent', () => {
-        showConfirmModal(
-          `Desbloquear "${openQ.name}"`,
-          'Esto puede afectar los saldos de quincenas posteriores. Al volver a cerrar se recalcularán los sobrantes.',
-          () => { unlockQuincena(openQ.id); UIState.viewingQuincenaId = null; toast('Quincena desbloqueada', 'success'); render(); },
-          'Desbloquear',
-          'btn-warning'
-        );
-      });
-
-      on('btnBackToOpen', () => { UIState.viewingQuincenaId = null; render(); });
-
-      on('btnLoadDemo', () => { Repo.replaceAll(buildDemoState()); toast('Datos demo cargados', 'success'); UIState.route = 'quincena'; render(); });
-      on('btnLoadDemoQuick', () => { Repo.replaceAll(buildDemoState()); toast('Datos demo cargados', 'success'); render(); });
-      on('btnClearDemo', () => {
-        showConfirmModal('Borrar todos los datos', 'Se eliminará toda la información guardada en localStorage.', () => {
-          Repo.reset();
-          toast('Datos eliminados', 'success');
-          render();
-        }, 'Borrar todo');
-      });
-
-      document.querySelectorAll('[data-exec-pe]').forEach(b => {
-        b.onclick = () => showExecuteExpenseModal(openQ.id, Repo.state.programmed_expenses.find(x => x.id === b.dataset.execPe));
-      });
-      document.querySelectorAll('[data-edit-pe]').forEach(b => {
-        b.onclick = () => showProgramExpenseModal(draftQ.id, Repo.state.programmed_expenses.find(x => x.id === b.dataset.editPe));
-      });
-      document.querySelectorAll('[data-del-pe]').forEach(b => {
-        b.onclick = () => {
-          Repo.state.programmed_expenses = Repo.state.programmed_expenses.filter(x => x.id !== b.dataset.delPe);
-          Repo.save(); render();
-        };
-      });
-      document.querySelectorAll('[data-exec-pi]').forEach(b => {
-        b.onclick = () => showExecuteIncomeModal(openQ.id, Repo.state.programmed_incomes.find(x => x.id === b.dataset.execPi));
-      });
-      document.querySelectorAll('[data-del-pi]').forEach(b => {
-        b.onclick = () => {
-          Repo.state.programmed_incomes = Repo.state.programmed_incomes.filter(x => x.id !== b.dataset.delPi);
-          Repo.save(); render();
-        };
-      });
-      document.querySelectorAll('[data-del-ee]').forEach(b => {
-        b.onclick = () => {
-          const id = b.dataset.delEe;
-          Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.id !== id && x.related_executed_id !== id);
-          Repo.save(); toast('Ejecución deshecha'); render();
-        };
-      });
-      document.querySelectorAll('[data-del-ei]').forEach(b => {
-        b.onclick = () => {
-          Repo.state.executed_incomes = Repo.state.executed_incomes.filter(x => x.id !== b.dataset.delEi);
-          Repo.save(); toast('Ingreso eliminado'); render();
-        };
-      });
-      document.querySelectorAll('[data-del-tr]').forEach(b => {
-        b.onclick = () => {
-          const id = b.dataset.delTr;
-          Repo.state.transfers = Repo.state.transfers.filter(x => x.id !== id);
-          Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.related_executed_id !== id);
-          Repo.save(); toast('Transferencia deshecha'); render();
-        };
-      });
-      document.querySelectorAll('[data-edit-acc]').forEach(b => {
-        b.onclick = () => showNewAccountModal(getAccount(b.dataset.editAcc));
-      });
-      document.querySelectorAll('[data-del-tpl]').forEach(b => {
-        b.onclick = () => {
-          Repo.state.expense_templates = Repo.state.expense_templates.filter(x => x.id !== b.dataset.delTpl);
-          Repo.save(); render();
-        };
-      });
-      document.querySelectorAll('[data-view-q]').forEach(b => {
-        b.onclick = () => { UIState.viewingQuincenaId = b.dataset.viewQ; UIState.route = 'quincena'; render(); };
-      });
-      document.querySelectorAll('[data-unlock-q]').forEach(b => {
-        b.onclick = () => {
-          const q = getQuincena(b.dataset.unlockQ);
-          showConfirmModal(
-            `Desbloquear "${q.name}"`,
-            'Esto puede afectar quincenas posteriores. Al volver a cerrar se recalcularán los sobrantes.',
-            () => { unlockQuincena(q.id); UIState.route = 'quincena'; toast('Quincena desbloqueada', 'success'); render(); },
-            'Desbloquear',
-            'btn-warning'
-          );
-        };
-      });
-    }
-
-    function render() {
-      renderHeaderAndNav();
-      const app = document.getElementById('app');
-      if (UIState.route === 'quincena') app.innerHTML = renderQuincenaView();
-      else if (UIState.route === 'cuentas') app.innerHTML = renderCuentasView();
-      else if (UIState.route === 'plantillas') app.innerHTML = renderPlantillasView();
-      else if (UIState.route === 'historial') app.innerHTML = renderHistorialView();
-      else if (UIState.route === 'config') app.innerHTML = renderConfigView();
-      bindEvents();
-    }
-
-    // Inicio
-    Repo.load();
-    render();
-  </script>
-</body>
-</html>
+                        <div class
