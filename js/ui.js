@@ -42,7 +42,6 @@ export const UIState = {
 export const NAV_ITEMS = [
   { id: 'quincena', label: 'Quincena', icon: '📅' },
   { id: 'cuentas', label: 'Cuentas', icon: '🏦' },
-  { id: 'plantillas', label: 'Plantillas', icon: '📋' },
   { id: 'historial', label: 'Historial', icon: '🗂️' },
   { id: 'config', label: 'Config', icon: '⚙️' }
 ];
@@ -97,9 +96,46 @@ export function openModal(title, bodyHTML, onMount = null) {
   if (onMount) onMount(document.getElementById('modalBody'));
 }
 
+let _deleteConfirmTimer = null;
+
 export function closeModal() {
+  if (_deleteConfirmTimer) {
+    clearInterval(_deleteConfirmTimer);
+    _deleteConfirmTimer = null;
+  }
   document.getElementById('modalRoot').innerHTML = '';
   Repo._conflictPromptShown = false;
+}
+
+export function showDeleteConfirmModal(message, onConfirm, seconds = 8) {
+  let remaining = seconds;
+  openModal('Confirmar eliminación', `
+    <p style="font-size:14px;margin-bottom:16px;">${message}</p>
+    <div class="btn-group" style="justify-content:flex-end;">
+      <button class="btn btn-outline" id="delConfirmCancel" type="button">Cancelar</button>
+      <button class="btn btn-danger" id="delConfirmOk" type="button" disabled>Sí (${remaining}s)</button>
+    </div>
+  `, (body) => {
+    const okBtn = body.querySelector('#delConfirmOk');
+    const cancelBtn = body.querySelector('#delConfirmCancel');
+    cancelBtn.onclick = closeModal;
+    _deleteConfirmTimer = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(_deleteConfirmTimer);
+        _deleteConfirmTimer = null;
+        okBtn.disabled = false;
+        okBtn.textContent = 'Sí';
+      } else {
+        okBtn.textContent = `Sí (${remaining}s)`;
+      }
+    }, 1000);
+    okBtn.onclick = () => {
+      if (okBtn.disabled) return;
+      closeModal();
+      onConfirm();
+    };
+  });
 }
 
 export function showConflictModal(remoteRow) {
@@ -923,20 +959,17 @@ export function showNewQuincenaModal(existing = null) {
 }
 
 export function showProgramExpenseModal(quincenaId, existing = null) {
+  const existingTpl = existing?.template_id
+    ? Repo.state.expense_templates.find(t => t.id === existing.template_id)
+    : null;
   openModal(existing ? 'Editar gasto programado' : 'Programar gasto', `
     <form id="peForm">
-      ${!existing ? `
-        <div class="form-group">
-          <label class="form-label">Plantilla (opcional)</label>
-          <select class="form-control" id="tplSelect">
-            <option value="">— Escribir nuevo —</option>
-            ${Repo.state.expense_templates.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}
-          </select>
-        </div>
-      ` : ''}
       <div class="form-group">
-        <label class="form-label">Nombre</label>
-        <input class="form-control" name="name" id="peName" required value="${existing?.name || ''}" />
+        <label class="form-label">Concepto (escribe uno nuevo o elige uno existente)</label>
+        <input class="form-control" name="name" id="peName" list="expenseTemplatesList" autocomplete="off" required value="${existing?.name || ''}" placeholder="Ej. Arriendo, Internet, Mercado..." />
+        <datalist id="expenseTemplatesList">
+          ${Repo.state.expense_templates.map(t => `<option value="${t.name}"></option>`).join('')}
+        </datalist>
       </div>
       <div class="form-row">
         <div class="form-group">
@@ -951,35 +984,71 @@ export function showProgramExpenseModal(quincenaId, existing = null) {
           </select>
         </div>
       </div>
+      <div class="form-group">
+        <label class="checkbox-label">
+          <input type="checkbox" name="is_fixed" id="peFixed" ${existingTpl?.is_fixed ? 'checked' : ''} />
+          Gasto fijo (repetir automáticamente en cada quincena)
+        </label>
+      </div>
       <button class="btn btn-primary" style="width:100%;" type="submit">Guardar</button>
     </form>
   `, (body) => {
-    const sel = body.querySelector('#tplSelect');
-    if (sel) {
-      sel.onchange = () => {
-        const t = Repo.state.expense_templates.find(x => x.id === sel.value);
-        if (t) {
-          body.querySelector('#peName').value = t.name;
-          if (t.default_amount !== null) body.querySelector('#peAmount').value = t.default_amount;
-          if (t.default_account_id) body.querySelector('#peAcc').value = t.default_account_id;
-        }
-      };
-    }
+    const nameInput = body.querySelector('#peName');
+    const amountInput = body.querySelector('#peAmount');
+    const accSelect = body.querySelector('#peAcc');
+    const fixedCheck = body.querySelector('#peFixed');
+    const findTpl = (name) => {
+      const norm = (name || '').trim().toLowerCase();
+      if (!norm) return null;
+      return Repo.state.expense_templates.find(x => x.name.trim().toLowerCase() === norm) || null;
+    };
+    nameInput.oninput = () => {
+      const t = findTpl(nameInput.value);
+      if (t) {
+        if (t.default_amount !== null && t.default_amount !== undefined) amountInput.value = t.default_amount;
+        if (t.default_account_id) accSelect.value = t.default_account_id;
+        fixedCheck.checked = !!t.is_fixed;
+      }
+    };
     body.querySelector('#peForm').onsubmit = (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const name = fd.get('name').trim();
+      const amount = Math.round(Number(fd.get('programmed_amount')) || 0);
+      const defaultAccountId = fd.get('default_account_id') || null;
+      const isFixed = fd.get('is_fixed') === 'on';
+
+      // Comportamiento many2one: reutiliza concepto existente o lo crea automáticamente
+      let tpl = findTpl(name);
+      if (!tpl) {
+        tpl = {
+          id: uid('tpl'),
+          name,
+          is_fixed: isFixed,
+          default_amount: amount,
+          default_account_id: defaultAccountId,
+          created_by: Repo.state.current_user_id
+        };
+        Repo.state.expense_templates.push(tpl);
+      } else {
+        tpl.is_fixed = isFixed;
+        tpl.default_amount = amount;
+        tpl.default_account_id = defaultAccountId;
+      }
+
       if (existing) {
-        existing.name = fd.get('name').trim();
-        existing.programmed_amount = Math.round(Number(fd.get('programmed_amount')) || 0);
-        existing.default_account_id = fd.get('default_account_id') || null;
+        existing.template_id = tpl.id;
+        existing.name = name;
+        existing.programmed_amount = amount;
+        existing.default_account_id = defaultAccountId;
       } else {
         Repo.state.programmed_expenses.push({
           id: uid('pe'),
           quincena_id: quincenaId,
-          template_id: sel?.value || null,
-          name: fd.get('name').trim(),
-          programmed_amount: Math.round(Number(fd.get('programmed_amount')) || 0),
-          default_account_id: fd.get('default_account_id') || null,
+          template_id: tpl.id,
+          name,
+          programmed_amount: amount,
+          default_account_id: defaultAccountId,
           created_by: Repo.state.current_user_id
         });
       }
@@ -1375,8 +1444,15 @@ export function bindEvents() {
   });
   document.querySelectorAll('[data-del-pe]').forEach(b => {
     b.onclick = () => {
-      Repo.state.programmed_expenses = Repo.state.programmed_expenses.filter(x => x.id !== b.dataset.delPe);
-      Repo.save(); render();
+      const id = b.dataset.delPe;
+      const item = Repo.state.programmed_expenses.find(x => x.id === id);
+      showDeleteConfirmModal(
+        `¿Estás seguro que deseas eliminar el gasto programado${item ? ` "${item.name}"` : ''}?`,
+        () => {
+          Repo.state.programmed_expenses = Repo.state.programmed_expenses.filter(x => x.id !== id);
+          Repo.save(); toast('Gasto programado eliminado'); render();
+        }
+      );
     };
   });
   document.querySelectorAll('[data-exec-pi]').forEach(b => {
@@ -1384,29 +1460,53 @@ export function bindEvents() {
   });
   document.querySelectorAll('[data-del-pi]').forEach(b => {
     b.onclick = () => {
-      Repo.state.programmed_incomes = Repo.state.programmed_incomes.filter(x => x.id !== b.dataset.delPi);
-      Repo.save(); render();
+      const id = b.dataset.delPi;
+      const item = Repo.state.programmed_incomes.find(x => x.id === id);
+      showDeleteConfirmModal(
+        `¿Estás seguro que deseas eliminar el ingreso programado${item ? ` "${item.name}"` : ''}?`,
+        () => {
+          Repo.state.programmed_incomes = Repo.state.programmed_incomes.filter(x => x.id !== id);
+          Repo.save(); toast('Ingreso programado eliminado'); render();
+        }
+      );
     };
   });
   document.querySelectorAll('[data-del-ee]').forEach(b => {
     b.onclick = () => {
       const id = b.dataset.delEe;
-      Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.id !== id && x.related_executed_id !== id);
-      Repo.save(); toast('Ejecución deshecha'); render();
+      const item = Repo.state.executed_expenses.find(x => x.id === id);
+      showDeleteConfirmModal(
+        `¿Estás seguro que deseas eliminar el gasto${item ? ` "${item.description || item.name || ''}"` : ''}?`,
+        () => {
+          Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.id !== id && x.related_executed_id !== id);
+          Repo.save(); toast('Ejecución deshecha'); render();
+        }
+      );
     };
   });
   document.querySelectorAll('[data-del-ei]').forEach(b => {
     b.onclick = () => {
-      Repo.state.executed_incomes = Repo.state.executed_incomes.filter(x => x.id !== b.dataset.delEi);
-      Repo.save(); toast('Ingreso eliminado'); render();
+      const id = b.dataset.delEi;
+      showDeleteConfirmModal(
+        '¿Estás seguro que deseas eliminar este ingreso?',
+        () => {
+          Repo.state.executed_incomes = Repo.state.executed_incomes.filter(x => x.id !== id);
+          Repo.save(); toast('Ingreso eliminado'); render();
+        }
+      );
     };
   });
   document.querySelectorAll('[data-del-tr]').forEach(b => {
     b.onclick = () => {
       const id = b.dataset.delTr;
-      Repo.state.transfers = Repo.state.transfers.filter(x => x.id !== id);
-      Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.related_executed_id !== id);
-      Repo.save(); toast('Transferencia deshecha'); render();
+      showDeleteConfirmModal(
+        '¿Estás seguro que deseas deshacer y eliminar esta transferencia?',
+        () => {
+          Repo.state.transfers = Repo.state.transfers.filter(x => x.id !== id);
+          Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.related_executed_id !== id);
+          Repo.save(); toast('Transferencia deshecha'); render();
+        }
+      );
     };
   });
   document.querySelectorAll('[data-edit-acc]').forEach(b => {
@@ -1414,8 +1514,14 @@ export function bindEvents() {
   });
   document.querySelectorAll('[data-del-tpl]').forEach(b => {
     b.onclick = () => {
-      Repo.state.expense_templates = Repo.state.expense_templates.filter(x => x.id !== b.dataset.delTpl);
-      Repo.save(); render();
+      const id = b.dataset.delTpl;
+      showDeleteConfirmModal(
+        '¿Estás seguro que deseas eliminar esta plantilla?',
+        () => {
+          Repo.state.expense_templates = Repo.state.expense_templates.filter(x => x.id !== id);
+          Repo.save(); toast('Plantilla eliminada'); render();
+        }
+      );
     };
   });
   document.querySelectorAll('[data-view-q]').forEach(b => {
