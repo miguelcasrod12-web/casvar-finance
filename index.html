@@ -1071,6 +1071,7 @@
         totalProyectado
       };
 
+    }
     function maybeCreateTax(quincenaId, accountId, baseAmount, executedAt, responsibleId, relatedId, label) {
       const acc = getAccount(accountId);
       if (!acc || acc.is_exempt) return;
