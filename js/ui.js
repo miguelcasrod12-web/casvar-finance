@@ -31,6 +31,7 @@ export const UIState = {
   route: 'quincena',
   quincenaTab: 'gastos',
   viewingQuincenaId: null,
+  accountOwnerFilter: 'all',
   filters: {
     gastos: 'sin_ejecutados',
     ingresos: 'sin_ejecutados',
@@ -183,6 +184,37 @@ export function renderHeaderAndNav() {
       render();
     };
   });
+
+  const totalsBar = document.getElementById('ownerTotalsBar');
+  if (totalsBar) {
+    const openQ = getOpenQuincena();
+    const ownerButtons = Repo.state.profiles.map(p => {
+      const total = Repo.state.accounts
+        .filter(a => a.owner_id === p.id)
+        .reduce((sum, acc) => {
+          const val = openQ
+            ? calcAccountSummary(openQ.id, acc.id).disponible_real
+            : (Number(acc.initial_balance) || 0);
+          return sum + val;
+        }, 0);
+      const isActive = UIState.route === 'cuentas' && UIState.accountOwnerFilter === p.id;
+      return `
+        <button class="owner-total-btn ${isActive ? 'active' : ''}" data-owner-total="${p.id}" title="Ver cuentas de ${p.name}">
+          <span class="owner-name">Total ${p.name}</span>
+          <span class="owner-amount money">${formatCOP(total)}</span>
+        </button>
+      `;
+    }).join('');
+    totalsBar.innerHTML = ownerButtons;
+    totalsBar.querySelectorAll('[data-owner-total]').forEach(btn => {
+      btn.onclick = () => {
+        UIState.route = 'cuentas';
+        UIState.accountOwnerFilter = btn.dataset.ownerTotal;
+        UIState.viewingQuincenaId = null;
+        render();
+      };
+    });
+  }
 }
 
 /* ---------------- VISTA: QUINCENA ACTUAL ---------------- */
@@ -571,15 +603,24 @@ export function renderQuincenaView() {
 /* ---------------- VISTA: CUENTAS ---------------- */
 export function renderCuentasView() {
   const openQ = getOpenQuincena();
-  const accs = Repo.state.accounts;
+  const ownerFilter = UIState.accountOwnerFilter || 'all';
+  const accs = ownerFilter === 'all'
+    ? Repo.state.accounts
+    : Repo.state.accounts.filter(a => a.owner_id === ownerFilter);
   return `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Cuentas (${accs.length})</h2>
+          <h2 class="card-title">Cuentas (${accs.length})${ownerFilter !== 'all' ? ` · ${getProfileName(ownerFilter)}` : ''}</h2>
           <div class="card-subtitle">Un propietario por cuenta. El 4x1000 aplica solo a cuentas no exentas.</div>
         </div>
-        <button class="btn btn-primary btn-sm" id="btnNewAccount">+ Nueva cuenta</button>
+        <div class="btn-group" style="align-items:center;">
+          <select id="cuentasOwnerFilter" class="form-control" style="width:auto;padding:6px 10px;font-size:13px;" aria-label="Filtrar por propietario">
+            <option value="all" ${ownerFilter === 'all' ? 'selected' : ''}>Todas</option>
+            ${Repo.state.profiles.map(p => `<option value="${p.id}" ${ownerFilter === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}
+          </select>
+          <button class="btn btn-primary btn-sm" id="btnNewAccount">+ Nueva cuenta</button>
+        </div>
       </div>
       ${accs.length === 0 ? `<div class="empty">No hay cuentas creadas todavía.</div>` : `
         <div class="grid grid-2">
@@ -1249,6 +1290,14 @@ export function bindEvents() {
   });
 
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+
+  const ownerFilterEl = document.getElementById('cuentasOwnerFilter');
+  if (ownerFilterEl) {
+    ownerFilterEl.onchange = () => {
+      UIState.accountOwnerFilter = ownerFilterEl.value;
+      render();
+    };
+  }
 
   on('btnNewQuincena', () => showNewQuincenaModal());
   on('btnNewQuincenaHist', () => showNewQuincenaModal());

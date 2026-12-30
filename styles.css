@@ -510,3 +510,48 @@ body {
 .text-warning { color: var(--warning); }
 .text-muted { color: var(--text-muted); }
 .money { font-variant-numeric: tabular-nums; }
+
+/* Barra superior de totales por persona */
+.owner-totals-bar {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 10px 16px 0;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.owner-total-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: border-color 0.15s, background 0.15s, transform 0.1s;
+}
+.owner-total-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.owner-total-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.owner-total-btn .owner-name {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.owner-total-btn.active .owner-name {
+  color: var(--primary);
+}
+.owner-total-btn .owner-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
