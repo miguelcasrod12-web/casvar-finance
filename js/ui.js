@@ -35,7 +35,9 @@ export const UIState = {
   filters: {
     gastos: 'sin_ejecutados',
     ingresos: 'sin_ejecutados',
-    ejecutados: 'sin_4x1000'
+    ejecutados: 'sin_4x1000',
+    ejecutadosPersona: 'todos',
+    ejecutadosTipo: 'ambos'
   }
 };
 
@@ -502,66 +504,103 @@ export function renderQuincenaView() {
   }
 
   if (UIState.quincenaTab === 'ejecutados') {
-    const mode = UIState.filters.ejecutados;
-    const allList = Repo.state.executed_expenses.filter(e => e.quincena_id === openQ.id);
-    const list = allList
-      .filter(e => mode === 'sin_4x1000' ? !e.is_tax : mode === 'solo_4x1000' ? e.is_tax : true)
+    const taxMode = UIState.filters.ejecutados || 'sin_4x1000';
+    const personMode = UIState.filters.ejecutadosPersona || 'todos';
+    const typeMode = UIState.filters.ejecutadosTipo || 'ambos';
+
+    const expList = Repo.state.executed_expenses
+      .filter(e => e.quincena_id === openQ.id)
+      .map(e => ({ ...e, _kind: 'gasto' }));
+    const incList = Repo.state.executed_incomes
+      .filter(i => i.quincena_id === openQ.id)
+      .map(i => ({ ...i, _kind: 'ingreso' }));
+
+    const list = [...expList, ...incList]
+      .filter(item => {
+        if (typeMode !== 'ambos' && item._kind !== typeMode) return false;
+        if (personMode !== 'todos' && (item.responsible_id || '') !== personMode) return false;
+        if (taxMode === 'sin_4x1000' && item._kind === 'gasto' && item.is_tax) return false;
+        if (taxMode === 'solo_4x1000' && !(item._kind === 'gasto' && item.is_tax)) return false;
+        return true;
+      })
       .sort((a, b) => (b.executed_at || '').localeCompare(a.executed_at || ''));
-
-    const groups = Repo.state.profiles.map(p => ({
-      profile: p,
-      items: list.filter(e => (e.responsible_id || '') === p.id)
-    })).filter(g => g.items.length > 0);
-
-    const others = list.filter(e => !Repo.state.profiles.some(p => p.id === e.responsible_id));
-    if (others.length) groups.push({ profile: { id: 'otros', name: 'Sin responsable' }, items: others });
 
     html += `
       <div class="card">
-        <div class="card-header">
-          <span class="card-title">Gastos ejecutados (${list.length})</span>
-          <select class="form-control" style="max-width:220px;" data-qfilter="ejecutados">
-            <option value="sin_4x1000" ${mode === 'sin_4x1000' ? 'selected' : ''}>Sin 4x1000 (por defecto)</option>
-            <option value="todos" ${mode === 'todos' ? 'selected' : ''}>Todos (incluye 4x1000)</option>
-            <option value="solo_4x1000" ${mode === 'solo_4x1000' ? 'selected' : ''}>Solo 4x1000</option>
+        <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+          <span class="card-title">Todos los ejecutados (${list.length})</span>
+          <div class="btn-group" style="flex-wrap:wrap;align-items:center;">
+            ${!isReadOnly ? `
+              <button class="btn btn-outline btn-sm" id="btnExecIncomeTab">+ Registrar ingreso</button>
+              <button class="btn btn-primary btn-sm" id="btnExecSporadicTab">+ Ejecutar gasto</button>
+            ` : ''}
+          </div>
+        </div>
+        <div class="btn-group" style="flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+          <select class="form-control" style="width:auto;min-width:140px;padding:6px 10px;font-size:13px;" data-qfilter="ejecutadosPersona" aria-label="Filtrar por persona">
+            <option value="todos" ${personMode === 'todos' ? 'selected' : ''}>Persona: Todos</option>
+            ${Repo.state.profiles.map(p => `<option value="${p.id}" ${personMode === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}
+          </select>
+          <select class="form-control" style="width:auto;min-width:140px;padding:6px 10px;font-size:13px;" data-qfilter="ejecutadosTipo" aria-label="Filtrar por tipo">
+            <option value="ambos" ${typeMode === 'ambos' ? 'selected' : ''}>Tipo: Ambos</option>
+            <option value="gasto" ${typeMode === 'gasto' ? 'selected' : ''}>Gasto</option>
+            <option value="ingreso" ${typeMode === 'ingreso' ? 'selected' : ''}>Ingreso</option>
+          </select>
+          <select class="form-control" style="width:auto;min-width:170px;padding:6px 10px;font-size:13px;" data-qfilter="ejecutados" aria-label="Filtrar 4x1000">
+            <option value="sin_4x1000" ${taxMode === 'sin_4x1000' ? 'selected' : ''}>Sin 4x1000</option>
+            <option value="solo_4x1000" ${taxMode === 'solo_4x1000' ? 'selected' : ''}>Solo 4x1000</option>
+            <option value="todos" ${taxMode === 'todos' ? 'selected' : ''}>Todos (incluye 4x1000)</option>
           </select>
         </div>
         ${list.length === 0 ? `<div class="empty">No hay movimientos ejecutados con este filtro.</div>` : `
-          ${groups.map(g => `
-            <div style="margin-bottom:18px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 4px;border-bottom:1px solid var(--border);margin-bottom:8px;">
-                <strong>${g.profile.name}</strong>
-                <span class="money" style="font-weight:700;">${formatCOP(g.items.reduce((s, e) => s + (Number(e.amount) || 0), 0))}</span>
-              </div>
-              <div class="item-list">
-                ${g.items.map(ex => {
-                  const pe = ex.programmed_expense_id ? Repo.state.programmed_expenses.find(p => p.id === ex.programmed_expense_id) : null;
-                  const acc = getAccount(ex.account_id);
-                  return `
-                    <div class="item-row ${ex.is_tax ? 'tax-row' : ''}">
-                      <div class="item-top">
-                        <div>
-                          <div class="item-title">
-                            ${ex.is_tax ? '<span class="badge badge-tax">4x1000</span>' : ''}
-                            ${pe ? pe.name : (ex.description || 'Gasto esporádico')}
-                          </div>
-                          <div class="item-meta">
-                            ${ex.executed_at || '—'} · ${acc?.name || 'Cuenta'} (${getProfileName(acc?.owner_id)})
-                            · Resp: ${getProfileName(ex.responsible_id)}
-                            · Creado por: ${getProfileName(ex.created_by)}
-                          </div>
+          <div class="item-list">
+            ${list.map(item => {
+              const acc = getAccount(item.account_id);
+              if (item._kind === 'gasto') {
+                const pe = item.programmed_expense_id ? Repo.state.programmed_expenses.find(p => p.id === item.programmed_expense_id) : null;
+                return `
+                  <div class="item-row ${item.is_tax ? 'tax-row' : ''}">
+                    <div class="item-top">
+                      <div>
+                        <div class="item-title">
+                          ${item.is_tax ? '<span class="badge badge-tax">4x1000</span>' : ''}
+                          ${pe ? pe.name : (item.description || 'Gasto esporádico')}
                         </div>
-                        <div style="text-align:right;">
-                          <div class="item-amount text-danger">-${formatCOP(ex.amount)}</div>
-                          ${!isReadOnly && !ex.is_tax ? `<button class="btn btn-ghost btn-sm" data-del-ee="${ex.id}">Deshacer</button>` : ''}
+                        <div class="item-meta">
+                          Gasto · ${item.executed_at || '—'} · ${acc?.name || 'Cuenta'} (${getProfileName(acc?.owner_id)})
+                          · Resp: ${getProfileName(item.responsible_id)}
+                          · Creado por: ${getProfileName(item.created_by)}
                         </div>
                       </div>
+                      <div style="text-align:right;">
+                        <div class="item-amount text-danger">-${formatCOP(item.amount)}</div>
+                        ${!isReadOnly && !item.is_tax ? `<button class="btn btn-ghost btn-sm" data-del-ee="${item.id}">Deshacer</button>` : ''}
+                      </div>
                     </div>
-                  `;
-                }).join('')}
-              </div>
-            </div>
-          `).join('')}
+                  </div>
+                `;
+              }
+              const pi = item.programmed_income_id ? Repo.state.programmed_incomes.find(p => p.id === item.programmed_income_id) : null;
+              return `
+                <div class="item-row">
+                  <div class="item-top">
+                    <div>
+                      <div class="item-title">${pi ? pi.name : (item.description || 'Ingreso')}</div>
+                      <div class="item-meta">
+                        Ingreso · ${item.executed_at || '—'} · ${acc?.name || 'Cuenta'} (${getProfileName(acc?.owner_id)})
+                        · Resp: ${getProfileName(item.responsible_id)}
+                        · Creado por: ${getProfileName(item.created_by)}
+                      </div>
+                    </div>
+                    <div style="text-align:right;">
+                      <div class="item-amount text-success">+${formatCOP(item.amount)}</div>
+                      ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" data-del-ei="${item.id}">Eliminar</button>` : ''}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
         `}
       </div>
     `;
@@ -1373,6 +1412,8 @@ export function bindEvents() {
   on('btnEditQuincena', () => openQ && showNewQuincenaModal(openQ));
   on('btnExecSporadic', () => openQ && showExecuteExpenseModal(openQ.id));
   on('btnExecIncome', () => openQ && showExecuteIncomeModal(openQ.id));
+  on('btnExecSporadicTab', () => openQ && showExecuteExpenseModal(openQ.id));
+  on('btnExecIncomeTab', () => openQ && showExecuteIncomeModal(openQ.id));
   on('btnTransfer', () => openQ && showTransferModal(openQ.id));
   on('btnTransfer2', () => openQ && showTransferModal(openQ.id));
   on('btnNewProgExp', () => openQ && showProgramExpenseModal(openQ.id));
