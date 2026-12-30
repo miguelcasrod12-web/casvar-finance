@@ -1099,42 +1099,81 @@ export function showProgramExpenseModal(quincenaId, existing = null) {
   });
 }
 
+function formatThousands(val) {
+  const digits = String(val ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function parseCOPInput(val) {
+  const digits = String(val ?? '').replace(/\D/g, '');
+  return digits ? Math.round(Number(digits)) : 0;
+}
+
+function attachMoneyMask(inputEl) {
+  if (!inputEl) return;
+  if (inputEl.value) inputEl.value = formatThousands(inputEl.value);
+  inputEl.addEventListener('input', () => {
+    const start = inputEl.value;
+    inputEl.value = formatThousands(start);
+  });
+}
+
+function populateOwnerAccounts(selectEl, ownerId, selectedAccId = null, showTax = true) {
+  const accs = Repo.state.accounts.filter(a => a.owner_id === ownerId);
+  if (accs.length === 0) {
+    selectEl.innerHTML = `<option value="">Sin cuentas para ${getProfileName(ownerId)}</option>`;
+    return;
+  }
+  const hasSelected = selectedAccId && accs.some(a => a.id === selectedAccId);
+  selectEl.innerHTML = accs.map(a =>
+    `<option value="${a.id}" ${(hasSelected ? a.id === selectedAccId : false) ? 'selected' : ''}>${a.name}${showTax && !a.is_exempt ? ' · 4x1000' : ''}</option>`
+  ).join('');
+}
+
 export function showExecuteExpenseModal(quincenaId, programmedExpense = null) {
   if (Repo.state.accounts.length === 0) {
     toast('Primero crea al menos una cuenta', 'danger');
     return;
   }
-  const defaultAcc = programmedExpense?.default_account_id || Repo.state.accounts[0].id;
+  const defaultAccObj = programmedExpense?.default_account_id ? getAccount(programmedExpense.default_account_id) : null;
+  const defaultOwner = defaultAccObj?.owner_id || Repo.state.current_user_id;
   const defaultAmt = programmedExpense ? calcProgrammedExpenseStatus(programmedExpense).pending : '';
+  const descOptions = Array.from(new Set([
+    ...Repo.state.expense_templates.map(t => t.name),
+    ...Repo.state.executed_expenses.filter(e => !e.is_tax && e.description).map(e => e.description.trim())
+  ])).filter(Boolean);
+
   openModal(programmedExpense ? `Ejecutar: ${programmedExpense.name}` : 'Ejecutar gasto esporádico', `
     <form id="eeForm">
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label">Cuenta</label>
-          <select class="form-control" name="account_id" required>
-            ${Repo.state.accounts.map(a => `<option value="${a.id}" ${a.id === defaultAcc ? 'selected' : ''}>${a.name} (${getProfileName(a.owner_id)})${a.is_exempt ? '' : ' · 4x1000'}</option>`).join('')}
+          <label class="form-label">Responsable</label>
+          <select class="form-control" name="responsible_id" id="eeResp">
+            ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === defaultOwner ? 'selected' : ''}>${p.name}</option>`).join('')}
           </select>
         </div>
         <div class="form-group">
-          <label class="form-label">Responsable</label>
-          <select class="form-control" name="responsible_id">
-            ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === Repo.state.current_user_id ? 'selected' : ''}>${p.name}</option>`).join('')}
-          </select>
+          <label class="form-label">Cuenta</label>
+          <select class="form-control" name="account_id" id="eeAcc" required></select>
         </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Descripción</label>
+        <input class="form-control" name="description" id="eeDesc" list="eeDescList" autocomplete="off" value="${programmedExpense?.name || ''}" placeholder="Escribe o selecciona..." />
+        <datalist id="eeDescList">
+          ${descOptions.map(d => `<option value="${d}"></option>`).join('')}
+        </datalist>
       </div>
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Monto (COP)</label>
-          <input class="form-control" type="number" step="1" name="amount" required value="${defaultAmt}" />
+          <input class="form-control money" type="text" inputmode="numeric" name="amount" id="eeAmount" required value="${defaultAmt !== '' ? formatThousands(defaultAmt) : ''}" placeholder="0" />
         </div>
         <div class="form-group">
           <label class="form-label">Fecha</label>
           <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
         </div>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Descripción</label>
-        <input class="form-control" name="description" placeholder="Ej. Pago por PSE" />
       </div>
       <div class="form-group">
         <label class="form-label">Foto / Soporte (Fase posterior)</label>
@@ -1143,15 +1182,26 @@ export function showExecuteExpenseModal(quincenaId, programmedExpense = null) {
       <button class="btn btn-primary" style="width:100%;" type="submit">Registrar ejecución</button>
     </form>
   `, (body) => {
+    const respSel = body.querySelector('#eeResp');
+    const accSel = body.querySelector('#eeAcc');
+    const amtInput = body.querySelector('#eeAmount');
+    populateOwnerAccounts(accSel, respSel.value, programmedExpense?.default_account_id || null, true);
+    respSel.onchange = () => populateOwnerAccounts(accSel, respSel.value, null, true);
+    attachMoneyMask(amtInput);
+
     body.querySelector('#eeForm').onsubmit = (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const id = uid('ee');
       const account_id = fd.get('account_id');
-      const amount = Math.round(Number(fd.get('amount')) || 0);
+      if (!account_id) {
+        toast('Selecciona una cuenta válida para este responsable', 'danger');
+        return;
+      }
+      const amount = parseCOPInput(fd.get('amount'));
       const executed_at = fd.get('executed_at') || todayISO();
       const responsible_id = fd.get('responsible_id');
-      const description = fd.get('description').trim();
+      const description = (fd.get('description') || '').trim();
 
       Repo.state.executed_expenses.push({
         id,
@@ -1177,19 +1227,28 @@ export function showExecuteExpenseModal(quincenaId, programmedExpense = null) {
 }
 
 export function showProgramIncomeModal(quincenaId) {
+  const incNames = Array.from(new Set([
+    ...Repo.state.programmed_incomes.map(p => p.name),
+    ...Repo.state.executed_incomes.filter(i => i.description).map(i => i.description.trim())
+  ])).filter(Boolean);
+
   openModal('Programar ingreso', `
     <form id="piForm">
       <div class="form-group">
-        <label class="form-label">Nombre</label>
-        <input class="form-control" name="name" required placeholder="Ej. Salario Eli" />
+        <label class="form-label">Concepto</label>
+        <input class="form-control" name="name" list="piDescList" autocomplete="off" required placeholder="Ej. Salario Eli" />
+        <datalist id="piDescList">
+          ${incNames.map(d => `<option value="${d}"></option>`).join('')}
+        </datalist>
       </div>
       <div class="form-group">
         <label class="form-label">Monto programado (COP)</label>
-        <input class="form-control" type="number" step="1" name="programmed_amount" required />
+        <input class="form-control money" type="text" inputmode="numeric" name="programmed_amount" id="piAmount" required placeholder="0" />
       </div>
       <button class="btn btn-success" style="width:100%;" type="submit">Guardar</button>
     </form>
   `, (body) => {
+    attachMoneyMask(body.querySelector('#piAmount'));
     body.querySelector('#piForm').onsubmit = (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -1197,7 +1256,7 @@ export function showProgramIncomeModal(quincenaId) {
         id: uid('pi'),
         quincena_id: quincenaId,
         name: fd.get('name').trim(),
-        programmed_amount: Math.round(Number(fd.get('programmed_amount')) || 0),
+        programmed_amount: parseCOPInput(fd.get('programmed_amount')),
         created_by: Repo.state.current_user_id
       });
       Repo.save();
@@ -1214,52 +1273,70 @@ export function showExecuteIncomeModal(quincenaId, programmedIncome = null) {
     return;
   }
   const defaultAmt = programmedIncome ? calcProgrammedIncomeStatus(programmedIncome).pending : '';
+  const descOptions = Array.from(new Set([
+    ...Repo.state.programmed_incomes.map(p => p.name),
+    ...Repo.state.executed_incomes.filter(i => i.description).map(i => i.description.trim())
+  ])).filter(Boolean);
+
   openModal(programmedIncome ? `Registrar ingreso: ${programmedIncome.name}` : 'Registrar ingreso', `
     <form id="eiForm">
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label">Cuenta destino</label>
-          <select class="form-control" name="account_id" required>
-            ${Repo.state.accounts.map(a => `<option value="${a.id}">${a.name} (${getProfileName(a.owner_id)})</option>`).join('')}
-          </select>
-        </div>
-        <div class="form-group">
           <label class="form-label">Responsable</label>
-          <select class="form-control" name="responsible_id">
+          <select class="form-control" name="responsible_id" id="eiResp">
             ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === Repo.state.current_user_id ? 'selected' : ''}>${p.name}</option>`).join('')}
           </select>
         </div>
+        <div class="form-group">
+          <label class="form-label">Cuenta destino</label>
+          <select class="form-control" name="account_id" id="eiAcc" required></select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Descripción</label>
+        <input class="form-control" name="description" list="eiDescList" autocomplete="off" value="${programmedIncome?.name || ''}" placeholder="Escribe o selecciona..." />
+        <datalist id="eiDescList">
+          ${descOptions.map(d => `<option value="${d}"></option>`).join('')}
+        </datalist>
       </div>
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Monto (COP)</label>
-          <input class="form-control" type="number" step="1" name="amount" required value="${defaultAmt}" />
+          <input class="form-control money" type="text" inputmode="numeric" name="amount" id="eiAmount" required value="${defaultAmt !== '' ? formatThousands(defaultAmt) : ''}" placeholder="0" />
         </div>
         <div class="form-group">
           <label class="form-label">Fecha</label>
           <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
         </div>
       </div>
-      <div class="form-group">
-        <label class="form-label">Descripción</label>
-        <input class="form-control" name="description" />
-      </div>
       <button class="btn btn-success" style="width:100%;" type="submit">Registrar ingreso</button>
     </form>
   `, (body) => {
+    const respSel = body.querySelector('#eiResp');
+    const accSel = body.querySelector('#eiAcc');
+    const amtInput = body.querySelector('#eiAmount');
+    populateOwnerAccounts(accSel, respSel.value, null, false);
+    respSel.onchange = () => populateOwnerAccounts(accSel, respSel.value, null, false);
+    attachMoneyMask(amtInput);
+
     body.querySelector('#eiForm').onsubmit = (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const account_id = fd.get('account_id');
+      if (!account_id) {
+        toast('Selecciona una cuenta válida para este responsable', 'danger');
+        return;
+      }
       Repo.state.executed_incomes.push({
         id: uid('ei'),
         quincena_id: quincenaId,
-        account_id: fd.get('account_id'),
+        account_id,
         programmed_income_id: programmedIncome?.id || null,
-        amount: Math.round(Number(fd.get('amount')) || 0),
+        amount: parseCOPInput(fd.get('amount')),
         executed_at: fd.get('executed_at') || todayISO(),
         responsible_id: fd.get('responsible_id'),
         created_by: Repo.state.current_user_id,
-        description: fd.get('description').trim()
+        description: (fd.get('description') || '').trim()
       });
       Repo.save();
       closeModal();
