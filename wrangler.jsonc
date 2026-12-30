@@ -1,0 +1,8 @@
+{
+  "name": "casvar-finance",
+  "compatibility_date": "2026-12-30",
+  "assets": {
+    "directory": "."
+  },
+  "previews": {}
+}
