@@ -9,7 +9,7 @@ export const DEFAULT_SUPABASE_URL = 'https://gsikokcmpbsbndrbsczj.supabase.co';
 export const DEFAULT_SUPABASE_KEY = 'sb_publishable_4hOpeBG3wanUT0ViqBunjQ_FC20Kbj3';
 export const LOCAL_KEY = 'presupuesto_pareja_v1';
 export const CLOUD_STATE_ID = 'main';
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export function getSupabaseConfig() {
   const params = new URLSearchParams(location.search);
@@ -29,4 +29,3 @@ export function getSupabaseClient(config) {
   }
   return supabaseClient;
 }
-

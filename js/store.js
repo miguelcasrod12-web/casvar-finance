@@ -15,10 +15,119 @@ export function createEmptyState() {
     quincena_accounts: [],
     programmed_expenses: [],
     programmed_incomes: [],
-    executed_expenses: [],
-    executed_incomes: [],
-    transfers: []
+    movements: []
   };
+}
+
+/**
+ * Unifica el modelo anterior (executed_expenses / executed_incomes / transfers)
+ * en una sola colección `movements`. Es idempotente: si ya existe `movements`,
+ * conserva esos registros y solo incorpora los que falten de las colecciones
+ * antiguas.
+ */
+export function migrateState(raw = {}) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const state = { ...createEmptyState(), ...source };
+  const movements = [];
+  const seen = new Set();
+
+  const add = (movement) => {
+    if (!movement || !movement.id || seen.has(movement.id)) return;
+    seen.add(movement.id);
+    movements.push(movement);
+  };
+
+  if (Array.isArray(source.movements)) {
+    source.movements.forEach(m => {
+      if (!m) return;
+      add({
+        ...m,
+        type: m.type || (m.source_account_id && m.destination_account_id ? 'transferencia' : 'gasto'),
+        source_account_id: m.source_account_id || null,
+        destination_account_id: m.destination_account_id || null,
+        programmed_expense_id: m.programmed_expense_id || null,
+        programmed_income_id: m.programmed_income_id || null,
+        is_tax: !!m.is_tax,
+        related_movement_id: m.related_movement_id || m.related_executed_id || null
+      });
+    });
+  }
+
+  if (Array.isArray(source.executed_expenses)) {
+    source.executed_expenses.forEach(e => {
+      if (!e) return;
+      add({
+        id: e.id,
+        quincena_id: e.quincena_id,
+        type: 'gasto',
+        source_account_id: e.account_id || null,
+        destination_account_id: null,
+        amount: Number(e.amount) || 0,
+        executed_at: e.executed_at || null,
+        responsible_id: e.responsible_id || null,
+        created_by: e.created_by || null,
+        description: e.description || '',
+        programmed_expense_id: e.programmed_expense_id || null,
+        programmed_income_id: null,
+        photo_url: e.photo_url || null,
+        is_tax: !!e.is_tax,
+        related_movement_id: e.related_executed_id || null
+      });
+    });
+  }
+
+  if (Array.isArray(source.executed_incomes)) {
+    source.executed_incomes.forEach(i => {
+      if (!i) return;
+      add({
+        id: i.id,
+        quincena_id: i.quincena_id,
+        type: 'ingreso',
+        source_account_id: null,
+        destination_account_id: i.account_id || null,
+        amount: Number(i.amount) || 0,
+        executed_at: i.executed_at || null,
+        responsible_id: i.responsible_id || null,
+        created_by: i.created_by || null,
+        description: i.description || '',
+        programmed_expense_id: null,
+        programmed_income_id: i.programmed_income_id || null,
+        photo_url: null,
+        is_tax: false,
+        related_movement_id: null
+      });
+    });
+  }
+
+  if (Array.isArray(source.transfers)) {
+    source.transfers.forEach(t => {
+      if (!t) return;
+      add({
+        id: t.id,
+        quincena_id: t.quincena_id,
+        type: 'transferencia',
+        source_account_id: t.source_account_id || null,
+        destination_account_id: t.dest_account_id || null,
+        amount: Number(t.amount) || 0,
+        executed_at: t.executed_at || null,
+        responsible_id: t.responsible_id || null,
+        created_by: t.created_by || null,
+        description: t.description || '',
+        programmed_expense_id: null,
+        programmed_income_id: null,
+        photo_url: null,
+        is_tax: false,
+        related_movement_id: null
+      });
+    });
+  }
+
+  state.movements = movements;
+  delete state.executed_expenses;
+  delete state.executed_incomes;
+  delete state.transfers;
+  state.schema_version = SCHEMA_VERSION;
+  return state;
 }
 
 export const Repo = {
@@ -40,7 +149,7 @@ export const Repo = {
       const raw = localStorage.getItem(LOCAL_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        this.state = { ...createEmptyState(), ...parsed };
+        this.state = migrateState(parsed);
       } else {
         this.state = createEmptyState();
         this.saveLocalOnly();
@@ -113,7 +222,7 @@ export const Repo = {
       } catch (_) {}
     }
 
-    this.state = state;
+    this.state = migrateState(state);
     this.remoteUpdatedAt = row.updated_at;
     this.remoteUpdatedBy = row.updated_by;
     if (this.currentMember) this.state.current_user_id = this.currentMember.id;
@@ -190,7 +299,7 @@ export const Repo = {
         return;
       }
       const remoteData = row.data && typeof row.data === 'object' ? row.data : {};
-      const newState = { ...createEmptyState(), ...remoteData };
+      const newState = migrateState(remoteData);
       if (this.currentMember) newState.current_user_id = this.currentMember.id;
       this.state = newState;
       this.remoteUpdatedAt = row.updated_at;
@@ -215,7 +324,7 @@ export const Repo = {
     const currentUserId = this.currentMember
       ? this.currentMember.id
       : (this.state.current_user_id || 'eli');
-    this.state = { ...createEmptyState(), ...newState, current_user_id: currentUserId };
+    this.state = migrateState({ ...newState, current_user_id: currentUserId });
     this.save(opts);
   },
 
@@ -228,4 +337,3 @@ export const Repo = {
     this.save(opts);
   }
 };
-

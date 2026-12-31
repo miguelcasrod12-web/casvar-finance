@@ -1,4 +1,4 @@
-const CACHE_NAME = 'casvar-finance-v2';
+const CACHE_NAME = 'casvar-finance-v18';
 const APP_SHELL = [
   './',
   './index.html',
@@ -18,7 +18,9 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => {})
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: 'no-store' }))))
+      .catch(() => {})
   );
   self.skipWaiting();
 });
@@ -40,7 +42,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then((response) => {
         if (response && response.status === 200) {
           const clone = response.clone();

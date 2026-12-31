@@ -1,7 +1,7 @@
 import { isAdminMode, DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_KEY } from './config.js';
 import { Repo } from './store.js';
 import { buildDemoState } from './seed.js';
-import { uid, todayISO, formatCOP } from './utils.js';
+import { uid, nowLocalDateTime, formatDateTime, formatCOP } from './utils.js';
 import { hooks } from './hooks.js';
 import {
   getProfileName,
@@ -28,24 +28,37 @@ import {
  * =========================================================================
  */
 export const UIState = {
-  route: 'quincena',
-  quincenaTab: 'gastos',
+  route: 'inicio',
   viewingQuincenaId: null,
   accountOwnerFilter: 'all',
+  programadosTipo: 'todos',
+  movimientosFiltersOpen: false,
+  fabOpen: false,
+  fabProgramarOpen: false,
   filters: {
     gastos: 'sin_ejecutados',
     ingresos: 'sin_ejecutados',
-    ejecutados: 'sin_4x1000',
-    ejecutadosPersona: 'todos',
-    ejecutadosTipo: 'ambos'
+    movimientosCuenta: [],
+    movimientosPersona: [],
+    movimientosTipo: [],
+    movimientos4x1000: false
   }
 };
 
 export const NAV_ITEMS = [
-  { id: 'quincena', label: 'Quincena', icon: '📅' },
+  { id: 'inicio', label: 'Inicio', icon: '🏠' },
   { id: 'cuentas', label: 'Cuentas', icon: '🏦' },
-  { id: 'historial', label: 'Historial', icon: '🗂️' },
-  { id: 'config', label: 'Config', icon: '⚙️' }
+  { id: 'programados', label: 'Programados', icon: '🗓️' },
+  { id: 'movimientos', label: 'Movimientos', icon: '🔄' },
+  { id: 'cuenta', label: 'Cuenta', icon: '👤' }
+];
+
+export const MOBILE_NAV_ITEMS = [
+  { id: 'cuentas', label: 'Cuentas', icon: '🏦' },
+  { id: 'programados', label: 'Prog.', icon: '🗓️' },
+  { id: 'inicio', label: 'Inicio', icon: '🏠' },
+  { id: 'movimientos', label: 'Mov.', icon: '🔄' },
+  { id: 'cuenta', label: 'Cuenta', icon: '👤' }
 ];
 
 export function toast(message, type = 'default') {
@@ -208,8 +221,20 @@ export function renderHeaderAndNav() {
     </button>
   `).join('');
 
-  document.getElementById('mobileNav').innerHTML = NAV_ITEMS.map(item => `
-    <button class="mob-btn ${UIState.route === item.id ? 'active' : ''}" data-route="${item.id}">
+  const mobileNavRouteMap = {
+    quincena: 'inicio',
+    inicio: 'inicio',
+    cuentas: 'cuentas',
+    programados: 'programados',
+    movimientos: 'movimientos',
+    cuenta: 'cuenta',
+    historial: 'cuenta',
+    config: 'cuenta'
+  };
+  const activeMobileNav = mobileNavRouteMap[UIState.route] || 'inicio';
+
+  document.getElementById('mobileNav').innerHTML = MOBILE_NAV_ITEMS.map(item => `
+    <button class="mob-btn ${activeMobileNav === item.id ? 'active' : ''}" data-mobile-nav="${item.id}">
       <span class="mob-icon">${item.icon}</span>
       <span>${item.label}</span>
     </button>
@@ -219,6 +244,21 @@ export function renderHeaderAndNav() {
     btn.onclick = () => {
       UIState.route = btn.dataset.route;
       UIState.viewingQuincenaId = null;
+      UIState.fabOpen = false;
+      UIState.fabProgramarOpen = false;
+      if (UIState.route === 'programados') UIState.programadosTipo = 'todos';
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-mobile-nav]').forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.mobileNav;
+      UIState.fabOpen = false;
+      UIState.fabProgramarOpen = false;
+      UIState.viewingQuincenaId = null;
+      UIState.route = id;
+      if (id === 'programados') UIState.programadosTipo = 'todos';
       render();
     };
   });
@@ -255,30 +295,269 @@ export function renderHeaderAndNav() {
   }
 }
 
-/* ---------------- VISTA: QUINCENA ACTUAL ---------------- */
-export function renderQuincenaView() {
-  const openQ = UIState.viewingQuincenaId ? getQuincena(UIState.viewingQuincenaId) : getOpenQuincena();
-  const draftQ = getDraftQuincena();
+/* ---------------- HELPERS DE VISTAS ---------------- */
+function renderNoQuincenaCard() {
   const canUseDemo = !Repo.isCloud || isAdminMode();
-
-  if (!openQ) {
-    return `
-      <div class="card">
-        <div class="empty">
-          <p><strong>No hay una quincena activa.</strong></p>
-          <p class="help-text" style="margin:8px 0 16px;">Crea una nueva quincena manualmente${canUseDemo ? ' o carga los datos demo para probar la aplicación' : ''}.</p>
-          <div class="btn-group" style="justify-content:center;">
-            <button class="btn btn-primary" id="btnNewQuincena">+ Nueva quincena</button>
-            ${canUseDemo ? `<button class="btn btn-outline" id="btnLoadDemoQuick">Cargar datos demo</button>` : ''}
-          </div>
+  return `
+    <div class="card">
+      <div class="empty">
+        <p><strong>No hay una quincena activa.</strong></p>
+        <p class="help-text" style="margin:8px 0 16px;">Crea una nueva quincena manualmente${canUseDemo ? ' o carga los datos demo para probar la aplicación' : ''}.</p>
+        <div class="btn-group" style="justify-content:center;">
+          <button class="btn btn-primary" id="btnNewQuincena">+ Nueva quincena</button>
+          ${canUseDemo ? `<button class="btn btn-outline" id="btnLoadDemoQuick">Cargar datos demo</button>` : ''}
         </div>
       </div>
-    `;
+    </div>
+  `;
+}
+
+function renderFab() {
+  return `
+    ${UIState.fabOpen ? '<div class="fab-backdrop" id="fabBackdrop"></div>' : ''}
+    <div class="fab-root">
+      ${UIState.fabOpen ? `
+        <div class="fab-menu" id="fabMenu">
+          <div class="fab-submenu-group">
+            <button type="button" class="fab-action ${UIState.fabProgramarOpen ? 'active' : ''}" data-fab-action="programar" aria-expanded="${UIState.fabProgramarOpen ? 'true' : 'false'}">
+              <span class="fab-action-icon">📋</span> Programar ${UIState.fabProgramarOpen ? '◂' : '▸'}
+            </button>
+            ${UIState.fabProgramarOpen ? `
+              <div class="fab-submenu">
+                <button type="button" class="fab-action fab-subaction" data-fab-action="programar-ingreso"><span class="fab-action-icon">💰</span> Ingreso</button>
+                <button type="button" class="fab-action fab-subaction" data-fab-action="programar-gasto"><span class="fab-action-icon">💸</span> Gasto</button>
+              </div>
+            ` : ''}
+          </div>
+          <button type="button" class="fab-action" data-fab-action="transferencia"><span class="fab-action-icon">↔️</span> Transferir</button>
+          <button type="button" class="fab-action" data-fab-action="ingreso"><span class="fab-action-icon">➕</span> Registrar ingreso</button>
+          <button type="button" class="fab-action" data-fab-action="gasto"><span class="fab-action-icon">➖</span> Registrar gasto</button>
+        </div>
+      ` : ''}
+      <button type="button" class="fab-btn ${UIState.fabOpen ? 'open' : ''}" id="btnFabToggle" aria-label="${UIState.fabOpen ? 'Cerrar acciones' : 'Registrar movimiento'}" aria-expanded="${UIState.fabOpen ? 'true' : 'false'}">+</button>
+    </div>
+  `;
+}
+
+function renderDetailRow(label, value) {
+  return `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value ?? '—'}</span></div>`;
+}
+
+function renderMovementItem(item) {
+  const isTransfer = item.type === 'transferencia';
+  const kindClass = item.is_tax ? 'tax' : (isTransfer ? 'transfer' : (item.type === 'ingreso' ? 'ingreso' : 'gasto'));
+  let title = '';
+  if (item.is_tax) {
+    title = '4x1000';
+  } else if (isTransfer) {
+    title = item.description || 'Transferencia';
+  } else if (item.type === 'gasto') {
+    const pe = item.programmed_expense_id ? Repo.state.programmed_expenses.find(p => p.id === item.programmed_expense_id) : null;
+    title = pe ? pe.name : (item.description || 'Gasto esporádico');
+  } else {
+    const pi = item.programmed_income_id ? Repo.state.programmed_incomes.find(p => p.id === item.programmed_income_id) : null;
+    title = pi ? pi.name : (item.description || 'Ingreso');
   }
+  const accountLabel = isTransfer
+    ? `${getAccount(item.source_account_id)?.name || 'Origen'} → ${getAccount(item.destination_account_id)?.name || 'Destino'}`
+    : (getAccount(item.source_account_id || item.destination_account_id)?.name || 'Cuenta');
+  const amountLabel = item.type === 'gasto'
+    ? `-${formatCOP(item.amount)}`
+    : (item.type === 'ingreso' ? `+${formatCOP(item.amount)}` : formatCOP(item.amount));
+  const amountClass = item.type === 'gasto' ? 'text-danger' : (item.type === 'ingreso' ? 'text-success' : '');
+  return `
+    <div class="entry-card mv-entry ${kindClass}" role="button" tabindex="0" data-open-movement="${item.id}">
+      <div class="mv-top">
+        <div class="mv-desc">${title}</div>
+        <div class="mv-amount ${amountClass}">${amountLabel}</div>
+      </div>
+      <div class="mv-meta">
+        <span>${formatDateTime(item.executed_at)}</span>
+        <span class="mv-account">${accountLabel}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderHomeMovementsCard(openQ) {
+  const list = Repo.state.movements
+    .filter(m => m.quincena_id === openQ.id && !m.is_tax)
+    .sort((a, b) => (b.executed_at || '').localeCompare(a.executed_at || ''))
+    .slice(0, 10);
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <span class="card-title">Últimos movimientos</span>
+          <div class="card-subtitle">Los 10 más recientes</div>
+        </div>
+      </div>
+      ${list.length === 0 ? `<div class="empty">Todavía no hay movimientos registrados.</div>` : `
+        <div class="item-list">
+          ${list.map(m => renderMovementItem(m)).join('')}
+        </div>
+      `}
+      <div class="btn-group" style="justify-content:center;margin-top:14px;">
+        <button class="btn btn-outline btn-sm" id="btnVerMasMovimientos">Ver más</button>
+      </div>
+    </div>
+  `;
+}
+
+function getProgrammedDot(st) {
+  if (st.lifecycle === 'borrador') return { cls: 'draft', label: 'Borrador' };
+  if (st.execStatus === 'completo') return { cls: 'complete', label: 'Completo' };
+  if (st.execStatus === 'parcial') return { cls: 'partial', label: 'Parcial' };
+  return { cls: 'alert', label: st.execStatus === 'excedido' ? 'Excedido' : 'Pendiente' };
+}
+
+function renderProgrammedCard({ kind, id, name, programmed, executed, st, pct }) {
+  const typeClass = kind === 'ingreso' ? 'ingreso' : 'gasto';
+  const dot = getProgrammedDot(st);
+  return `
+    <div class="entry-card prog-entry ${typeClass}" role="button" tabindex="0" data-open-programmed="${kind}" data-programmed-id="${id}">
+      <span class="status-dot ${dot.cls}" title="Estado: ${dot.label}" aria-label="Estado: ${dot.label}"></span>
+      <div class="prog-main">
+        <div class="prog-desc">${name}</div>
+        <div class="prog-values">
+          <span><span class="prog-label">Programado</span> <strong>${formatCOP(programmed)}</strong></span>
+          <span><span class="prog-label">Ejecutado</span> <strong>${formatCOP(executed)}</strong></span>
+        </div>
+      </div>
+      <div class="prog-progress"><div class="prog-progress-bar" style="width:${pct}%"></div></div>
+    </div>
+  `;
+}
+
+function renderProgrammedExpensesCard(quincenaId, isReadOnly) {
+  const mode = UIState.filters.gastos;
+  const allList = Repo.state.programmed_expenses.filter(pe => pe.quincena_id === quincenaId);
+  const list = allList.filter(pe => {
+    const st = calcProgrammedExpenseStatus(pe);
+    if (mode === 'sin_ejecutados') return st.execs.length === 0;
+    if (mode === 'con_ejecutados') return st.execs.length > 0;
+    return true;
+  });
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <span class="card-title">Gastos programados (${list.length}${list.length !== allList.length ? ` de ${allList.length}` : ''})</span>
+        </div>
+        <div class="btn-group" style="align-items:center;">
+          <select class="form-control" style="max-width:220px;" data-qfilter="gastos">
+            <option value="sin_ejecutados" ${mode === 'sin_ejecutados' ? 'selected' : ''}>Sin ejecutados (por defecto)</option>
+            <option value="con_ejecutados" ${mode === 'con_ejecutados' ? 'selected' : ''}>Con ejecutados</option>
+            <option value="todos" ${mode === 'todos' ? 'selected' : ''}>Todos</option>
+          </select>
+          ${!isReadOnly ? `<button class="btn btn-primary btn-sm" id="btnNewProgExp">+ Programar gasto</button>` : ''}
+        </div>
+      </div>
+      ${list.length === 0 ? `<div class="empty">No hay gastos programados con este filtro.</div>` : `
+        <div class="item-list">
+          ${list.map(pe => {
+            const st = calcProgrammedExpenseStatus(pe);
+            const pct = pe.programmed_amount > 0 ? Math.min(100, Math.round((st.executedSum / pe.programmed_amount) * 100)) : 0;
+            return renderProgrammedCard({
+              kind: 'gasto',
+              id: pe.id,
+              name: pe.name,
+              programmed: pe.programmed_amount,
+              executed: st.executedSum,
+              st,
+              pct
+            });
+          }).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function renderProgrammedIncomesCard(quincenaId, isReadOnly) {
+  const mode = UIState.filters.ingresos;
+  const allList = Repo.state.programmed_incomes.filter(pi => pi.quincena_id === quincenaId);
+  const list = allList.filter(pi => {
+    const st = calcProgrammedIncomeStatus(pi);
+    if (mode === 'sin_ejecutados') return st.execs.length === 0;
+    if (mode === 'con_ejecutados') return st.execs.length > 0;
+    return true;
+  });
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <span class="card-title">Ingresos programados (${list.length}${list.length !== allList.length ? ` de ${allList.length}` : ''})</span>
+        </div>
+        <div class="btn-group" style="align-items:center;">
+          <select class="form-control" style="max-width:220px;" data-qfilter="ingresos">
+            <option value="sin_ejecutados" ${mode === 'sin_ejecutados' ? 'selected' : ''}>Sin ejecutados (por defecto)</option>
+            <option value="con_ejecutados" ${mode === 'con_ejecutados' ? 'selected' : ''}>Con ejecutados</option>
+            <option value="todos" ${mode === 'todos' ? 'selected' : ''}>Todos</option>
+          </select>
+          ${!isReadOnly ? `<button class="btn btn-success btn-sm" id="btnNewProgInc">+ Programar ingreso</button>` : ''}
+        </div>
+      </div>
+      ${list.length === 0 ? `<div class="empty">No hay ingresos programados con este filtro.</div>` : `
+        <div class="item-list">
+          ${list.map(pi => {
+            const st = calcProgrammedIncomeStatus(pi);
+            const pct = pi.programmed_amount > 0 ? Math.min(100, Math.round((st.executedSum / pi.programmed_amount) * 100)) : 0;
+            return renderProgrammedCard({
+              kind: 'ingreso',
+              id: pi.id,
+              name: pi.name,
+              programmed: pi.programmed_amount,
+              executed: st.executedSum,
+              st,
+              pct
+            });
+          }).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function renderDraftCard(draftQ) {
+  const list = Repo.state.programmed_expenses.filter(pe => pe.quincena_id === draftQ.id);
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <span class="card-title">Borrador siguiente: ${draftQ.name}</span>
+          <div class="card-subtitle">Los gastos fijos se instancian aquí automáticamente al cerrar la quincena activa.</div>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btnNewDraftExp">+ Agregar al borrador</button>
+      </div>
+      ${list.length === 0 ? `<div class="empty">El borrador está vacío.</div>` : `
+        <div class="item-list">
+          ${list.map(pe => {
+            const st = calcProgrammedExpenseStatus(pe);
+            const pct = pe.programmed_amount > 0 ? Math.min(100, Math.round((st.executedSum / pe.programmed_amount) * 100)) : 0;
+            return renderProgrammedCard({
+              kind: 'gasto',
+              id: pe.id,
+              name: pe.name,
+              programmed: pe.programmed_amount,
+              executed: st.executedSum,
+              st,
+              pct
+            });
+          }).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
+/* ---------------- VISTA: INICIO / QUINCENA ACTUAL ---------------- */
+export function renderQuincenaView() {
+  const openQ = UIState.viewingQuincenaId ? getQuincena(UIState.viewingQuincenaId) : getOpenQuincena();
+  if (!openQ) return renderNoQuincenaCard();
 
   const isReadOnly = openQ.status === 'closed';
   const totals = calcQuincenaTotals(openQ.id);
-
   let html = '';
 
   if (isReadOnly) {
@@ -308,370 +587,162 @@ export function renderQuincenaView() {
         </div>
         ${!isReadOnly ? `
           <div class="btn-group">
-            <button class="btn btn-primary btn-sm" id="btnExecSporadic">Ejecutar gasto</button>
-            <button class="btn btn-success btn-sm" id="btnExecIncome">Registrar ingreso</button>
-            <button class="btn btn-outline btn-sm" id="btnTransfer">Transferir</button>
+            <button class="btn btn-primary btn-sm mobile-hide-action" id="btnExecSporadic">Registrar Gasto</button>
+            <button class="btn btn-success btn-sm mobile-hide-action" id="btnExecIncome">Registrar Ingreso</button>
+            <button class="btn btn-outline btn-sm mobile-hide-action" id="btnTransfer">Transferencia</button>
             <button class="btn btn-danger btn-sm" id="btnCloseQuincena">Cerrar quincena</button>
           </div>
         ` : ''}
       </div>
 
-       <div class="grid grid-4">
-        <div class="kpi primary">
-          <div class="kpi-label">Disponible global</div>
+      <div class="grid grid-4">
+        <div class="kpi kpi-total kpi-disponible kpi-clickable" role="button" tabindex="0" data-kpi="total-disponible">
+          <div class="kpi-label">Total disponible</div>
           <div class="kpi-value">${formatCOP(totals.globalDisponible)}</div>
-          <div class="kpi-sub">Ingresos ejec.: ${formatCOP(totals.globalIncomes)}</div>
         </div>
-        <div class="kpi warning">
-          <div class="kpi-label">Ejecutado global</div>
+        <div class="kpi kpi-ejecutado kpi-ing-ejec kpi-clickable" role="button" tabindex="0" data-kpi="ingresos-ejecutados">
+          <div class="kpi-label">Ingresos Ejecutados</div>
+          <div class="kpi-value">${formatCOP(totals.globalIncomes)}</div>
+        </div>
+        <div class="kpi kpi-ejecutado kpi-gast-ejec kpi-clickable" role="button" tabindex="0" data-kpi="gastos-ejecutados">
+          <div class="kpi-label">Gastos Ejecutados</div>
           <div class="kpi-value">${formatCOP(totals.globalExpenses)}</div>
-          <div class="kpi-sub">Incluye 4x1000 automático</div>
         </div>
-        <div class="kpi purple">
-          <div class="kpi-label">Programado pendiente</div>
-          <div class="kpi-value">${formatCOP(totals.progExpPending)}</div>
-          <div class="kpi-sub">Ingresos pend.: ${formatCOP(totals.progIncPending)}</div>
+        <div class="kpi kpi-programado kpi-ing-prog kpi-clickable" role="button" tabindex="0" data-kpi="ingresos-programados">
+          <div class="kpi-label">Ingresos Programados</div>
+          <div class="kpi-value">${formatCOP(totals.progIncSinEjecutados)}</div>
         </div>
-        <div class="kpi success">
+        <div class="kpi kpi-programado kpi-gast-prog kpi-clickable" role="button" tabindex="0" data-kpi="gastos-programados">
+          <div class="kpi-label">Gastos Programados</div>
+          <div class="kpi-value">${formatCOP(totals.progExpSinEjecutados)}</div>
+        </div>
+        <div class="kpi kpi-total kpi-proyectado kpi-clickable" role="button" tabindex="0" data-kpi="total-proyectado">
           <div class="kpi-label">Total proyectado</div>
           <div class="kpi-value">${formatCOP(totals.totalProyectado)}</div>
-          <div class="kpi-sub">+Ing. prog sin ejec: ${formatCOP(totals.progIncSinEjecutados)} · -Gastos prog sin ejec: ${formatCOP(totals.progExpSinEjecutados)}</div>
         </div>
       </div>
-    </div>
-
-    <div class="tabs">
-      <button class="tab-btn ${UIState.quincenaTab === 'gastos' ? 'active' : ''}" data-qtab="gastos">Gastos programados</button>
-      <button class="tab-btn ${UIState.quincenaTab === 'ingresos' ? 'active' : ''}" data-qtab="ingresos">Ingresos programados</button>
-      <button class="tab-btn ${UIState.quincenaTab === 'ejecutados' ? 'active' : ''}" data-qtab="ejecutados">Todos los ejecutados</button>
-      <button class="tab-btn ${UIState.quincenaTab === 'transferencias' ? 'active' : ''}" data-qtab="transferencias">Transferencias</button>
-      ${!isReadOnly && draftQ ? `<button class="tab-btn ${UIState.quincenaTab === 'borrador' ? 'active' : ''}" data-qtab="borrador">Borrador: ${draftQ.name}</button>` : ''}
     </div>
   `;
 
-  if (UIState.quincenaTab === 'gastos') {
-    const mode = UIState.filters.gastos;
-    const allList = Repo.state.programmed_expenses.filter(pe => pe.quincena_id === openQ.id);
-    const list = allList.filter(pe => {
-      const st = calcProgrammedExpenseStatus(pe);
-      if (mode === 'sin_ejecutados') return st.execs.length === 0;
-      if (mode === 'con_ejecutados') return st.execs.length > 0;
+  html += renderHomeMovementsCard(openQ);
+  if (!isReadOnly) html += renderFab();
+  return html;
+}
+
+/* ---------------- VISTA: PROGRAMADOS ---------------- */
+export function renderProgramadosView() {
+  const openQ = getOpenQuincena();
+  const draftQ = getDraftQuincena();
+  if (!openQ) return renderNoQuincenaCard();
+  const isReadOnly = openQ.status === 'closed';
+  const tipo = UIState.programadosTipo || 'todos';
+  let html = `
+    <div class="filter-chips" style="margin-bottom:14px;" aria-label="Filtrar programados">
+      <button type="button" class="filter-chip ${tipo === 'todos' ? 'active' : ''}" data-programados-filter="todos">Todos</button>
+      <button type="button" class="filter-chip ${tipo === 'gasto' ? 'active' : ''}" data-programados-filter="gasto">Gastos</button>
+      <button type="button" class="filter-chip ${tipo === 'ingreso' ? 'active' : ''}" data-programados-filter="ingreso">Ingresos</button>
+    </div>
+  `;
+  if (tipo !== 'ingreso') html += renderProgrammedExpensesCard(openQ.id, isReadOnly);
+  if (tipo !== 'gasto') html += renderProgrammedIncomesCard(openQ.id, isReadOnly);
+  if (tipo === 'todos' && !isReadOnly && draftQ) html += renderDraftCard(draftQ);
+  if (!isReadOnly) html += renderFab();
+  return html;
+}
+
+/* ---------------- VISTA: MOVIMIENTOS ---------------- */
+export function renderMovimientosView() {
+  const openQ = UIState.viewingQuincenaId ? getQuincena(UIState.viewingQuincenaId) : getOpenQuincena();
+  if (!openQ) return renderNoQuincenaCard();
+  const isReadOnly = openQ.status === 'closed';
+
+  const accountMode = Array.isArray(UIState.filters.movimientosCuenta) ? UIState.filters.movimientosCuenta : [];
+  const personMode = Array.isArray(UIState.filters.movimientosPersona) ? UIState.filters.movimientosPersona : [];
+  const typeMode = Array.isArray(UIState.filters.movimientosTipo) ? UIState.filters.movimientosTipo : [];
+  const includeTax = !!UIState.filters.movimientos4x1000;
+
+  const visibleAccounts = personMode.length === 0
+    ? Repo.state.accounts
+    : Repo.state.accounts.filter(a => personMode.includes(a.owner_id));
+  const selectedAccounts = accountMode.filter(id => visibleAccounts.some(a => a.id === id));
+  const activeFilterCount = personMode.length + selectedAccounts.length + typeMode.length + (includeTax ? 1 : 0);
+
+  const allList = Repo.state.movements.filter(m => m.quincena_id === openQ.id);
+  const list = allList
+    .filter(m => {
+      if (selectedAccounts.length > 0 && !selectedAccounts.includes(m.source_account_id) && !selectedAccounts.includes(m.destination_account_id)) return false;
+      if (personMode.length > 0 && !personMode.includes(m.responsible_id || '')) return false;
+      if (typeMode.length > 0 && !typeMode.includes(m.type)) return false;
+      if (!includeTax && m.is_tax) return false;
       return true;
-    });
-    html += `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <span class="card-title">Gastos programados (${list.length}${list.length !== allList.length ? ` de ${allList.length}` : ''})</span>
-          </div>
-          <div class="btn-group" style="align-items:center;">
-            <select class="form-control" style="max-width:220px;" data-qfilter="gastos">
-              <option value="sin_ejecutados" ${mode === 'sin_ejecutados' ? 'selected' : ''}>Sin ejecutados (por defecto)</option>
-              <option value="con_ejecutados" ${mode === 'con_ejecutados' ? 'selected' : ''}>Con ejecutados</option>
-              <option value="todos" ${mode === 'todos' ? 'selected' : ''}>Todos</option>
-            </select>
-            ${!isReadOnly ? `<button class="btn btn-primary btn-sm" id="btnNewProgExp">+ Programar gasto</button>` : ''}
-          </div>
+    })
+    .sort((a, b) => (b.executed_at || '').localeCompare(a.executed_at || ''));
+
+  let html = `
+    <div class="card">
+      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+        <span class="card-title">Movimientos (${list.length}${list.length !== allList.length ? ` de ${allList.length}` : ''})</span>
+        <div class="btn-group" style="flex-wrap:wrap;align-items:center;">
+          ${!isReadOnly ? `
+            <button class="btn btn-primary btn-sm mobile-hide-action" id="btnMovGasto">Registrar Gasto</button>
+            <button class="btn btn-success btn-sm mobile-hide-action" id="btnMovIngreso">Registrar Ingreso</button>
+            <button class="btn btn-outline btn-sm mobile-hide-action" id="btnMovTransfer">Transferencia</button>
+          ` : ''}
         </div>
-        ${list.length === 0 ? `<div class="empty">No hay gastos programados con este filtro.</div>` : `
-          <div class="item-list">
-            ${list.map(pe => {
-              const st = calcProgrammedExpenseStatus(pe);
-              const pct = pe.programmed_amount > 0 ? Math.min(100, Math.round((st.executedSum / pe.programmed_amount) * 100)) : 0;
-              const sugAcc = pe.default_account_id ? getAccount(pe.default_account_id)?.name : null;
-              return `
-                <div class="item-row">
-                  <div class="item-top">
-                    <div>
-                      <div class="item-title">
-                        ${pe.name}
-                        <span class="badge badge-${st.lifecycle}">${st.lifecycle}</span>
-                        <span class="badge badge-${st.execStatus}">${st.execStatus}</span>
-                      </div>
-                      <div class="item-meta">
-                        Programado: <strong>${formatCOP(pe.programmed_amount)}</strong>
-                        ${sugAcc ? ` · Sugerida: ${sugAcc}` : ''}
-                        ${st.pending > 0 ? ` · Pendiente: ${formatCOP(st.pending)}` : ''}
-                      </div>
-                    </div>
-                    <div style="text-align:right;">
-                      <div class="item-amount">${formatCOP(st.executedSum)}</div>
-                      ${!isReadOnly ? `
-                        <div class="btn-group" style="margin-top:6px;justify-content:flex-end;">
-                          <button class="btn btn-primary btn-sm" data-exec-pe="${pe.id}">Ejecutar</button>
-                          <button class="btn btn-ghost btn-sm" data-del-pe="${pe.id}" title="Eliminar">🗑️</button>
-                        </div>
-                      ` : ''}
-                    </div>
-                  </div>
-                  <div class="progress-wrap">
-                    <div class="progress-bar ${st.execStatus}" style="width:${pct}%"></div>
-                  </div>
-                  ${st.execs.length > 0 ? `
-                    <div class="item-sub-execs">
-                      ${st.execs.map(ex => `
-                        <div class="exec-chip">
-                          <span>
-                            <strong>${formatCOP(ex.amount)}</strong> · ${getAccount(ex.account_id)?.name || 'Cuenta'}
-                            · Resp: ${getProfileName(ex.responsible_id)}
-                            ${ex.description ? ` · ${ex.description}` : ''}
-                          </span>
-                          ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" data-del-ee="${ex.id}" title="Deshacer">✕</button>` : ''}
-                        </div>
-                      `).join('')}
-                    </div>
-                  ` : ''}
-                </div>
-              `;
-            }).join('')}
-          </div>
-        `}
       </div>
-    `;
-  }
-
-  if (UIState.quincenaTab === 'ingresos') {
-    const mode = UIState.filters.ingresos;
-    const allList = Repo.state.programmed_incomes.filter(pi => pi.quincena_id === openQ.id);
-    const list = allList.filter(pi => {
-      const st = calcProgrammedIncomeStatus(pi);
-      if (mode === 'sin_ejecutados') return st.execs.length === 0;
-      if (mode === 'con_ejecutados') return st.execs.length > 0;
-      return true;
-    });
-    html += `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <span class="card-title">Ingresos programados (${list.length}${list.length !== allList.length ? ` de ${allList.length}` : ''})</span>
-          </div>
-          <div class="btn-group" style="align-items:center;">
-            <select class="form-control" style="max-width:220px;" data-qfilter="ingresos">
-              <option value="sin_ejecutados" ${mode === 'sin_ejecutados' ? 'selected' : ''}>Sin ejecutados (por defecto)</option>
-              <option value="con_ejecutados" ${mode === 'con_ejecutados' ? 'selected' : ''}>Con ejecutados</option>
-              <option value="todos" ${mode === 'todos' ? 'selected' : ''}>Todos</option>
-            </select>
-            ${!isReadOnly ? `<button class="btn btn-success btn-sm" id="btnNewProgInc">+ Programar ingreso</button>` : ''}
-          </div>
-        </div>
-        ${list.length === 0 ? `<div class="empty">No hay ingresos programados con este filtro.</div>` : `
-          <div class="item-list">
-            ${list.map(pi => {
-              const st = calcProgrammedIncomeStatus(pi);
-              const pct = pi.programmed_amount > 0 ? Math.min(100, Math.round((st.executedSum / pi.programmed_amount) * 100)) : 0;
-              return `
-                <div class="item-row">
-                  <div class="item-top">
-                    <div>
-                      <div class="item-title">
-                        ${pi.name}
-                        <span class="badge badge-${st.lifecycle}">${st.lifecycle}</span>
-                        <span class="badge badge-${st.execStatus}">${st.execStatus}</span>
-                      </div>
-                      <div class="item-meta">Programado: <strong>${formatCOP(pi.programmed_amount)}</strong></div>
-                    </div>
-                    <div style="text-align:right;">
-                      <div class="item-amount text-success">${formatCOP(st.executedSum)}</div>
-                      ${!isReadOnly ? `
-                        <div class="btn-group" style="margin-top:6px;justify-content:flex-end;">
-                          <button class="btn btn-success btn-sm" data-exec-pi="${pi.id}">Registrar</button>
-                          <button class="btn btn-ghost btn-sm" data-del-pi="${pi.id}">🗑️</button>
-                        </div>
-                      ` : ''}
-                    </div>
-                  </div>
-                  <div class="progress-wrap"><div class="progress-bar ${st.execStatus}" style="width:${pct}%"></div></div>
-                  ${st.execs.length > 0 ? `
-                    <div class="item-sub-execs">
-                      ${st.execs.map(ex => `
-                        <div class="exec-chip">
-                          <span>
-                            <strong>${formatCOP(ex.amount)}</strong> · ${getAccount(ex.account_id)?.name || 'Cuenta'}
-                            · Resp: ${getProfileName(ex.responsible_id)}
-                          </span>
-                          ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" data-del-ei="${ex.id}">✕</button>` : ''}
-                        </div>
-                      `).join('')}
-                    </div>
-                  ` : ''}
-                </div>
-              `;
-            }).join('')}
-          </div>
-        `}
+      <div class="filter-mobile-bar">
+        <button type="button" class="btn btn-outline btn-sm filter-toggle" id="btnToggleMovFilters" aria-controls="movFiltersPanel" aria-expanded="${UIState.movimientosFiltersOpen ? 'true' : 'false'}">
+          ⚙️ Filtros${activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+        </button>
+        ${activeFilterCount > 0 ? `<button type="button" class="btn btn-ghost btn-sm filter-clear" id="btnClearMovFilters">Limpiar</button>` : ''}
       </div>
-    `;
-  }
-
-  if (UIState.quincenaTab === 'ejecutados') {
-    const taxMode = UIState.filters.ejecutados || 'sin_4x1000';
-    const personMode = UIState.filters.ejecutadosPersona || 'todos';
-    const typeMode = UIState.filters.ejecutadosTipo || 'ambos';
-
-    const expList = Repo.state.executed_expenses
-      .filter(e => e.quincena_id === openQ.id)
-      .map(e => ({ ...e, _kind: 'gasto' }));
-    const incList = Repo.state.executed_incomes
-      .filter(i => i.quincena_id === openQ.id)
-      .map(i => ({ ...i, _kind: 'ingreso' }));
-
-    const list = [...expList, ...incList]
-      .filter(item => {
-        if (typeMode !== 'ambos' && item._kind !== typeMode) return false;
-        if (personMode !== 'todos' && (item.responsible_id || '') !== personMode) return false;
-        if (taxMode === 'sin_4x1000' && item._kind === 'gasto' && item.is_tax) return false;
-        if (taxMode === 'solo_4x1000' && !(item._kind === 'gasto' && item.is_tax)) return false;
-        return true;
-      })
-      .sort((a, b) => (b.executed_at || '').localeCompare(a.executed_at || ''));
-
-    html += `
-      <div class="card">
-        <div class="card-header" style="flex-wrap:wrap;gap:10px;">
-          <span class="card-title">Todos los ejecutados (${list.length})</span>
-          <div class="btn-group" style="flex-wrap:wrap;align-items:center;">
-            ${!isReadOnly ? `
-              <button class="btn btn-outline btn-sm" id="btnExecIncomeTab">+ Registrar ingreso</button>
-              <button class="btn btn-primary btn-sm" id="btnExecSporadicTab">+ Ejecutar gasto</button>
-            ` : ''}
-          </div>
-        </div>
-        <div class="btn-group" style="flex-wrap:wrap;gap:8px;margin-bottom:14px;">
-          <select class="form-control" style="width:auto;min-width:140px;padding:6px 10px;font-size:13px;" data-qfilter="ejecutadosPersona" aria-label="Filtrar por persona">
-            <option value="todos" ${personMode === 'todos' ? 'selected' : ''}>Persona: Todos</option>
-            ${Repo.state.profiles.map(p => `<option value="${p.id}" ${personMode === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}
-          </select>
-          <select class="form-control" style="width:auto;min-width:140px;padding:6px 10px;font-size:13px;" data-qfilter="ejecutadosTipo" aria-label="Filtrar por tipo">
-            <option value="ambos" ${typeMode === 'ambos' ? 'selected' : ''}>Tipo: Ambos</option>
-            <option value="gasto" ${typeMode === 'gasto' ? 'selected' : ''}>Gasto</option>
-            <option value="ingreso" ${typeMode === 'ingreso' ? 'selected' : ''}>Ingreso</option>
-          </select>
-          <select class="form-control" style="width:auto;min-width:170px;padding:6px 10px;font-size:13px;" data-qfilter="ejecutados" aria-label="Filtrar 4x1000">
-            <option value="sin_4x1000" ${taxMode === 'sin_4x1000' ? 'selected' : ''}>Sin 4x1000</option>
-            <option value="solo_4x1000" ${taxMode === 'solo_4x1000' ? 'selected' : ''}>Solo 4x1000</option>
-            <option value="todos" ${taxMode === 'todos' ? 'selected' : ''}>Todos (incluye 4x1000)</option>
-          </select>
-        </div>
-        ${list.length === 0 ? `<div class="empty">No hay movimientos ejecutados con este filtro.</div>` : `
-          <div class="item-list">
-            ${list.map(item => {
-              const acc = getAccount(item.account_id);
-              if (item._kind === 'gasto') {
-                const pe = item.programmed_expense_id ? Repo.state.programmed_expenses.find(p => p.id === item.programmed_expense_id) : null;
-                return `
-                  <div class="item-row ${item.is_tax ? 'tax-row' : ''}">
-                    <div class="item-top">
-                      <div>
-                        <div class="item-title">
-                          ${item.is_tax ? '<span class="badge badge-tax">4x1000</span>' : ''}
-                          ${pe ? pe.name : (item.description || 'Gasto esporádico')}
-                        </div>
-                        <div class="item-meta">
-                          Gasto · ${item.executed_at || '—'} · ${acc?.name || 'Cuenta'} (${getProfileName(acc?.owner_id)})
-                          · Resp: ${getProfileName(item.responsible_id)}
-                          · Creado por: ${getProfileName(item.created_by)}
-                        </div>
-                      </div>
-                      <div style="text-align:right;">
-                        <div class="item-amount text-danger">-${formatCOP(item.amount)}</div>
-                        ${!isReadOnly && !item.is_tax ? `<button class="btn btn-ghost btn-sm" data-del-ee="${item.id}">Deshacer</button>` : ''}
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }
-              const pi = item.programmed_income_id ? Repo.state.programmed_incomes.find(p => p.id === item.programmed_income_id) : null;
-              return `
-                <div class="item-row">
-                  <div class="item-top">
-                    <div>
-                      <div class="item-title">${pi ? pi.name : (item.description || 'Ingreso')}</div>
-                      <div class="item-meta">
-                        Ingreso · ${item.executed_at || '—'} · ${acc?.name || 'Cuenta'} (${getProfileName(acc?.owner_id)})
-                        · Resp: ${getProfileName(item.responsible_id)}
-                        · Creado por: ${getProfileName(item.created_by)}
-                      </div>
-                    </div>
-                    <div style="text-align:right;">
-                      <div class="item-amount text-success">+${formatCOP(item.amount)}</div>
-                      ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" data-del-ei="${item.id}">Eliminar</button>` : ''}
-                    </div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        `}
-      </div>
-    `;
-  }
-
-  if (UIState.quincenaTab === 'transferencias') {
-    const list = Repo.state.transfers.filter(t => t.quincena_id === openQ.id);
-    html += `
-      <div class="card">
-        <div class="card-header">
-          <span class="card-title">Transferencias entre cuentas (${list.length})</span>
-          ${!isReadOnly ? `<button class="btn btn-outline btn-sm" id="btnTransfer2">+ Transferir</button>` : ''}
-        </div>
-        ${list.length === 0 ? `<div class="empty">No hay transferencias registradas.</div>` : `
-          <div class="item-list">
-            ${list.map(t => `
-              <div class="item-row">
-                <div class="item-top">
-                  <div>
-                    <div class="item-title">${getAccount(t.source_account_id)?.name || 'Origen'} → ${getAccount(t.dest_account_id)?.name || 'Destino'}</div>
-                    <div class="item-meta">${t.executed_at || '—'} · Resp: ${getProfileName(t.responsible_id)}${t.description ? ` · ${t.description}` : ''}</div>
-                  </div>
-                  <div style="text-align:right;">
-                    <div class="item-amount">${formatCOP(t.amount)}</div>
-                    ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" data-del-tr="${t.id}">Deshacer</button>` : ''}
-                  </div>
-                </div>
-              </div>
+      <div class="filter-panel ${UIState.movimientosFiltersOpen ? 'open' : ''}" id="movFiltersPanel">
+        <div class="filter-group">
+          <span class="filter-group-label">Persona</span>
+          <div class="filter-chips" aria-label="Filtrar por persona">
+            <button type="button" class="filter-chip ${personMode.length === 0 ? 'active' : ''}" data-mfilter="movimientosPersona" data-value="">Todas</button>
+            ${Repo.state.profiles.map(p => `
+              <button type="button" class="filter-chip ${personMode.includes(p.id) ? 'active' : ''}" data-mfilter="movimientosPersona" data-value="${p.id}">${p.name}</button>
             `).join('')}
           </div>
-        `}
-      </div>
-    `;
-  }
-  
-  if (UIState.quincenaTab === 'borrador' && draftQ) {
-    const list = Repo.state.programmed_expenses.filter(pe => pe.quincena_id === draftQ.id);
-    html += `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <span class="card-title">Borrador siguiente: ${draftQ.name}</span>
-            <div class="card-subtitle">Los gastos fijos se instancian aquí automáticamente al cerrar la quincena activa.</div>
-          </div>
-          <button class="btn btn-primary btn-sm" id="btnNewDraftExp">+ Agregar al borrador</button>
         </div>
-        ${list.length === 0 ? `<div class="empty">El borrador está vacío.</div>` : `
-          <div class="item-list">
-            ${list.map(pe => `
-              <div class="item-row">
-                <div class="item-top">
-                  <div>
-                    <div class="item-title">${pe.name} <span class="badge badge-draft">borrador</span></div>
-                    <div class="item-meta">${pe.default_account_id ? `Sugerida: ${getAccount(pe.default_account_id)?.name}` : 'Sin cuenta sugerida'}</div>
-                  </div>
-                  <div style="text-align:right;">
-                    <div class="item-amount">${formatCOP(pe.programmed_amount)}</div>
-                    <div class="btn-group" style="margin-top:4px;justify-content:flex-end;">
-                      <button class="btn btn-outline btn-sm" data-edit-pe="${pe.id}">Editar monto</button>
-                      <button class="btn btn-ghost btn-sm" data-del-pe="${pe.id}">🗑️</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
+        <div class="filter-group">
+          <span class="filter-group-label">Cuenta</span>
+          <div class="filter-chips" aria-label="Filtrar por cuenta">
+            <button type="button" class="filter-chip ${selectedAccounts.length === 0 ? 'active' : ''}" data-mfilter="movimientosCuenta" data-value="">Todas</button>
+            ${visibleAccounts.map(a => `
+              <button type="button" class="filter-chip ${selectedAccounts.includes(a.id) ? 'active' : ''}" data-mfilter="movimientosCuenta" data-value="${a.id}">${a.name}</button>
             `).join('')}
+            ${visibleAccounts.length === 0 ? '<span class="filter-empty">Sin cuentas para esta persona</span>' : ''}
           </div>
-        `}
+        </div>
+        <div class="filter-group">
+          <span class="filter-group-label">Tipo</span>
+          <div class="filter-chips" aria-label="Filtrar por tipo de movimiento">
+            <button type="button" class="filter-chip ${typeMode.length === 0 ? 'active' : ''}" data-mfilter="movimientosTipo" data-value="">Todos</button>
+            <button type="button" class="filter-chip ${typeMode.includes('gasto') ? 'active' : ''}" data-mfilter="movimientosTipo" data-value="gasto">Gasto</button>
+            <button type="button" class="filter-chip ${typeMode.includes('ingreso') ? 'active' : ''}" data-mfilter="movimientosTipo" data-value="ingreso">Ingreso</button>
+            <button type="button" class="filter-chip ${typeMode.includes('transferencia') ? 'active' : ''}" data-mfilter="movimientosTipo" data-value="transferencia">Transferencia</button>
+          </div>
+        </div>
+        <div class="filter-group">
+          <span class="filter-group-label">4x1000</span>
+          <div class="filter-chips">
+            <label class="checkbox-label" title="Mostrar u ocultar los 4x1000 generados automáticamente">
+              <input type="checkbox" data-qfilter="movimientos4x1000" ${includeTax ? 'checked' : ''} /> Mostrar 4x1000
+            </label>
+          </div>
+        </div>
       </div>
-    `;
-  }
+      ${list.length === 0 ? `<div class="empty">No hay movimientos con este filtro.</div>` : `
+        <div class="item-list">
+          ${list.map(item => renderMovementItem(item)).join('')}
+        </div>
+      `}
+    </div>
+  `;
 
+  if (!isReadOnly) html += renderFab();
   return html;
 }
 
@@ -702,24 +773,14 @@ export function renderCuentasView() {
           ${accs.map(acc => {
             const sum = openQ ? calcAccountSummary(openQ.id, acc.id) : { opening: acc.initial_balance, incomes: 0, expenses: 0, taxExpenses: 0, disponible_real: acc.initial_balance };
             return `
-              <div class="item-row">
-                <div class="item-top">
-                  <div>
-                    <div class="item-title">${acc.name}</div>
-                    <div class="item-meta">
-                      Propietario: <strong>${getProfileName(acc.owner_id)}</strong>
-                      · ${acc.is_exempt ? '<span class="text-success">Exenta 4x1000</span>' : `Tasa: ${(acc.tax_rate * 100).toFixed(2)}%`}
-                    </div>
-                  </div>
-                  <button class="btn btn-ghost btn-sm" data-edit-acc="${acc.id}">Editar</button>
+              <div class="entry-card account-entry" role="button" tabindex="0" data-open-account="${acc.id}">
+                <div class="account-top">
+                  <div class="account-name">${acc.name}</div>
+                  <div class="account-balance">${formatCOP(sum.disponible_real)}</div>
                 </div>
-                <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:baseline;">
-                  <span class="card-subtitle">Disponible real ${openQ ? `(${openQ.name})` : ''}</span>
-                  <span class="item-amount" style="font-size:18px;color:var(--primary);">${formatCOP(sum.disponible_real)}</span>
-                </div>
-                <div class="card-subtitle" style="margin-top:4px;">
-                  Inicial: ${formatCOP(sum.opening)} · +Ing: ${formatCOP(sum.incomes)} · -Gastos: ${formatCOP(sum.expenses)}
-                  ${sum.taxExpenses > 0 ? ` (4x1000: ${formatCOP(sum.taxExpenses)})` : ''}
+                <div class="account-meta">
+                  <span class="account-tax ${acc.is_exempt ? 'exempt' : 'taxed'}" title="${acc.is_exempt ? 'Exenta de 4x1000' : 'No exenta · aplica 4x1000'}">${acc.is_exempt ? '🛡️ Exenta' : '💸 4x1000'}</span>
+                  <span class="account-owner">${getProfileName(acc.owner_id)}</span>
                 </div>
               </div>
             `;
@@ -832,9 +893,47 @@ export function renderConfigView() {
   `;
 }
 
+export function renderCuentaView() {
+  const currentId = Repo.state.current_user_id;
+  const currentName = getProfileName(currentId);
+  const isCloud = Repo.isCloud;
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Mi cuenta</h2>
+          <div class="card-subtitle">Perfil, preferencias y datos de la aplicación</div>
+        </div>
+      </div>
+      <div class="item-row">
+        <div class="item-top">
+          <div>
+            <div class="item-title">👤 ${currentName}</div>
+            <div class="item-meta">${isCloud ? 'Sesión en la nube · sincronización activa' : 'Modo local · solo este dispositivo'}</div>
+          </div>
+          ${isCloud ? `<button class="btn btn-outline btn-sm" id="btnAccountLogout">Cerrar sesión</button>` : ''}
+        </div>
+      </div>
+      ${!isCloud ? `
+        <div style="margin-top:16px;">
+          <div class="card-subtitle" style="margin-bottom:8px;">Usuario actual en este dispositivo</div>
+          <div class="btn-group">
+            ${Repo.state.profiles.map(p => `<button class="btn ${p.id === currentId ? 'btn-primary' : 'btn-outline'} btn-sm" data-account-user="${p.id}">${p.name}</button>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+    ${renderConfigView()}
+    ${renderHistorialView()}
+  `;
+}
+
 /* ---------------- MODALES ---------------- */
 export function showNewAccountModal(existing = null) {
-  openModal(existing ? 'Editar cuenta' : 'Nueva cuenta', `
+  const currentOpenQ = getOpenQuincena();
+  const currentSummary = existing && currentOpenQ ? calcAccountSummary(currentOpenQ.id, existing.id) : null;
+  openModal(existing ? 'Detalle de cuenta' : 'Nueva cuenta', `
+    ${currentSummary ? `<div class="detail-box">${renderDetailRow('Saldo disponible actual', formatCOP(currentSummary.disponible_real))}</div>` : ''}
     <form id="accForm">
       <div class="form-group">
         <label class="form-label">Nombre de la cuenta</label>
@@ -1131,96 +1230,226 @@ function populateOwnerAccounts(selectEl, ownerId, selectedAccId = null, showTax 
   ).join('');
 }
 
-export function showExecuteExpenseModal(quincenaId, programmedExpense = null) {
-  if (Repo.state.accounts.length === 0) {
+export function showMovementModal(quincenaId, options = {}) {
+  const programmedExpense = options.programmedExpense || null;
+  const programmedIncome = options.programmedIncome || null;
+  const isProgrammed = !!programmedExpense || !!programmedIncome;
+  let initialType = options.type || (programmedIncome ? 'ingreso' : 'gasto');
+  if (programmedExpense) initialType = 'gasto';
+  if (programmedIncome) initialType = 'ingreso';
+
+  if (initialType === 'transferencia' && Repo.state.accounts.length < 2) {
+    toast('Necesitas al menos 2 cuentas para transferir', 'danger');
+    return;
+  }
+  if (initialType !== 'transferencia' && Repo.state.accounts.length === 0) {
     toast('Primero crea al menos una cuenta', 'danger');
     return;
   }
+
   const defaultAccObj = programmedExpense?.default_account_id ? getAccount(programmedExpense.default_account_id) : null;
   const defaultOwner = defaultAccObj?.owner_id || Repo.state.current_user_id;
-  const defaultAmt = programmedExpense ? calcProgrammedExpenseStatus(programmedExpense).pending : '';
+  const defaultAmt = programmedExpense
+    ? calcProgrammedExpenseStatus(programmedExpense).pending
+    : (programmedIncome ? calcProgrammedIncomeStatus(programmedIncome).pending : '');
   const descOptions = Array.from(new Set([
     ...Repo.state.expense_templates.map(t => t.name),
-    ...Repo.state.executed_expenses.filter(e => !e.is_tax && e.description).map(e => e.description.trim())
+    ...Repo.state.programmed_expenses.map(p => p.name),
+    ...Repo.state.programmed_incomes.map(p => p.name),
+    ...Repo.state.movements.filter(m => m.description).map(m => m.description.trim())
   ])).filter(Boolean);
 
-  openModal(programmedExpense ? `Ejecutar: ${programmedExpense.name}` : 'Ejecutar gasto esporádico', `
-    <form id="eeForm">
+  const title = isProgrammed
+    ? (programmedExpense ? `Ejecutar: ${programmedExpense.name}` : `Registrar ingreso: ${programmedIncome.name}`)
+    : 'Registrar movimiento';
+  const firstAccountId = Repo.state.accounts[0]?.id || '';
+  const secondAccountId = Repo.state.accounts.find(a => a.id !== firstAccountId)?.id || '';
+  const defaultExecutedAt = nowLocalDateTime();
+
+  openModal(title, `
+    <form id="mvForm">
+      <div class="form-group">
+        <label class="form-label">Tipo de movimiento</label>
+        <select class="form-control" name="movement_type" id="mvType" ${isProgrammed ? 'disabled' : ''}>
+          <option value="gasto" ${initialType === 'gasto' ? 'selected' : ''}>Gasto (resta dinero)</option>
+          <option value="ingreso" ${initialType === 'ingreso' ? 'selected' : ''}>Ingreso (suma dinero)</option>
+          <option value="transferencia" ${initialType === 'transferencia' ? 'selected' : ''}>Transferencia (mueve entre cuentas)</option>
+        </select>
+      </div>
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Responsable</label>
-          <select class="form-control" name="responsible_id" id="eeResp">
+          <select class="form-control" name="responsible_id" id="mvResp">
             ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === defaultOwner ? 'selected' : ''}>${p.name}</option>`).join('')}
           </select>
         </div>
+        <div class="form-group" id="mvSingleAccountGroup">
+          <label class="form-label" id="mvAccountLabel">Cuenta origen</label>
+          <select class="form-control" name="account_id" id="mvAccount"></select>
+        </div>
+      </div>
+      <div class="form-row" id="mvTransferAccounts" style="display:none;">
         <div class="form-group">
-          <label class="form-label">Cuenta</label>
-          <select class="form-control" name="account_id" id="eeAcc" required></select>
+          <label class="form-label">Cuenta origen</label>
+          <select class="form-control" name="source_account_id" id="mvSource">
+            ${Repo.state.accounts.map(a => `<option value="${a.id}" ${a.id === firstAccountId ? 'selected' : ''}>${a.name}${a.is_exempt ? '' : ' · 4x1000'}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Cuenta destino</label>
+          <select class="form-control" name="dest_account_id" id="mvDest">
+            ${Repo.state.accounts.map(a => `<option value="${a.id}" ${a.id === secondAccountId ? 'selected' : ''}>${a.name}</option>`).join('')}
+          </select>
         </div>
       </div>
       <div class="form-group">
         <label class="form-label">Descripción</label>
-        <input class="form-control" name="description" id="eeDesc" list="eeDescList" autocomplete="off" value="${programmedExpense?.name || ''}" placeholder="Escribe o selecciona..." />
-        <datalist id="eeDescList">
+        <input class="form-control" name="description" id="mvDesc" list="mvDescList" autocomplete="off" value="${programmedExpense?.name || programmedIncome?.name || ''}" placeholder="Escribe o selecciona..." />
+        <datalist id="mvDescList">
           ${descOptions.map(d => `<option value="${d}"></option>`).join('')}
         </datalist>
       </div>
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Monto (COP)</label>
-          <input class="form-control money" type="text" inputmode="numeric" name="amount" id="eeAmount" required value="${defaultAmt !== '' ? formatThousands(defaultAmt) : ''}" placeholder="0" />
+          <input class="form-control money" type="text" inputmode="numeric" name="amount" id="mvAmount" required value="${defaultAmt !== '' ? formatThousands(defaultAmt) : ''}" placeholder="0" />
         </div>
         <div class="form-group">
-          <label class="form-label">Fecha</label>
-          <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
+          <label class="form-label">Fecha y hora</label>
+          <input class="form-control" type="datetime-local" name="executed_at" id="mvExecutedAt" value="${defaultExecutedAt}" />
         </div>
       </div>
-      <div class="form-group">
+      <div class="form-group" id="mvPhotoGroup">
         <label class="form-label">Foto / Soporte (Fase posterior)</label>
         <input class="form-control" type="file" disabled />
       </div>
-      <button class="btn btn-primary" style="width:100%;" type="submit">Registrar ejecución</button>
+      <button class="btn btn-primary" id="mvSubmit" style="width:100%;" type="submit">Registrar</button>
     </form>
   `, (body) => {
-    const respSel = body.querySelector('#eeResp');
-    const accSel = body.querySelector('#eeAcc');
-    const amtInput = body.querySelector('#eeAmount');
-    populateOwnerAccounts(accSel, respSel.value, programmedExpense?.default_account_id || null, true);
-    respSel.onchange = () => populateOwnerAccounts(accSel, respSel.value, null, true);
-    attachMoneyMask(amtInput);
+    const typeSel = body.querySelector('#mvType');
+    const respSel = body.querySelector('#mvResp');
+    const singleGroup = body.querySelector('#mvSingleAccountGroup');
+    const transferGroup = body.querySelector('#mvTransferAccounts');
+    const accountLabel = body.querySelector('#mvAccountLabel');
+    const accountSel = body.querySelector('#mvAccount');
+    const sourceSel = body.querySelector('#mvSource');
+    const destSel = body.querySelector('#mvDest');
+    const amtInput = body.querySelector('#mvAmount');
+    const photoGroup = body.querySelector('#mvPhotoGroup');
+    const submitBtn = body.querySelector('#mvSubmit');
 
-    body.querySelector('#eeForm').onsubmit = (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const id = uid('ee');
-      const account_id = fd.get('account_id');
-      if (!account_id) {
-        toast('Selecciona una cuenta válida para este responsable', 'danger');
+    let previousType = typeSel.value;
+
+    const populateAccount = () => {
+      const t = typeSel.value;
+      if (t === 'transferencia') return;
+      populateOwnerAccounts(accountSel, respSel.value, programmedExpense?.default_account_id || null, t === 'gasto');
+    };
+
+    const syncVisibility = () => {
+      const t = typeSel.value;
+      const isTransfer = t === 'transferencia';
+      singleGroup.style.display = isTransfer ? 'none' : '';
+      transferGroup.style.display = isTransfer ? '' : 'none';
+      photoGroup.style.display = t === 'gasto' ? '' : 'none';
+      accountLabel.textContent = t === 'gasto' ? 'Cuenta origen' : 'Cuenta destino';
+      submitBtn.textContent = t === 'gasto' ? 'Registrar gasto' : (t === 'ingreso' ? 'Registrar ingreso' : 'Registrar transferencia');
+      submitBtn.className = `btn ${t === 'ingreso' ? 'btn-success' : 'btn-primary'}`;
+      submitBtn.style.width = '100%';
+    };
+
+    populateAccount();
+    syncVisibility();
+    respSel.onchange = () => populateAccount();
+    typeSel.onchange = () => {
+      if (typeSel.value === 'transferencia' && Repo.state.accounts.length < 2) {
+        toast('Necesitas al menos 2 cuentas para transferir', 'danger');
+        typeSel.value = previousType;
         return;
       }
+      previousType = typeSel.value;
+      syncVisibility();
+      populateAccount();
+    };
+    attachMoneyMask(amtInput);
+
+    body.querySelector('#mvForm').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const movementType = typeSel.value;
       const amount = parseCOPInput(fd.get('amount'));
-      const executed_at = fd.get('executed_at') || todayISO();
+      if (!amount || amount <= 0) {
+        toast('Ingresa un monto válido', 'danger');
+        return;
+      }
+      const rawExecutedAt = fd.get('executed_at') || '';
+      // Si no se tocó la fecha, se usa el instante exacto de envío (hora Colombia).
+      const executed_at = !rawExecutedAt || rawExecutedAt === defaultExecutedAt
+        ? nowLocalDateTime()
+        : rawExecutedAt;
       const responsible_id = fd.get('responsible_id');
       const description = (fd.get('description') || '').trim();
 
-      Repo.state.executed_expenses.push({
+      let source_account_id = null;
+      let destination_account_id = null;
+      let programmed_expense_id = null;
+      let programmed_income_id = null;
+
+      if (movementType === 'gasto') {
+        source_account_id = fd.get('account_id');
+        if (!source_account_id || !getAccount(source_account_id)) {
+          toast('Selecciona una cuenta válida para este responsable', 'danger');
+          return;
+        }
+        programmed_expense_id = programmedExpense?.id || null;
+      } else if (movementType === 'ingreso') {
+        destination_account_id = fd.get('account_id');
+        if (!destination_account_id || !getAccount(destination_account_id)) {
+          toast('Selecciona una cuenta válida para este responsable', 'danger');
+          return;
+        }
+        programmed_income_id = programmedIncome?.id || null;
+      } else {
+        source_account_id = fd.get('source_account_id');
+        destination_account_id = fd.get('dest_account_id');
+        if (!source_account_id || !destination_account_id) {
+          toast('Selecciona las cuentas de origen y destino', 'danger');
+          return;
+        }
+        if (source_account_id === destination_account_id) {
+          toast('La cuenta origen y destino deben ser distintas', 'danger');
+          return;
+        }
+      }
+
+      const id = uid('mv');
+      Repo.state.movements.push({
         id,
         quincena_id: quincenaId,
-        account_id,
-        programmed_expense_id: programmedExpense?.id || null,
+        type: movementType,
+        source_account_id,
+        destination_account_id,
         amount,
         executed_at,
         responsible_id,
         created_by: Repo.state.current_user_id,
+        description,
+        programmed_expense_id,
+        programmed_income_id,
         photo_url: null,
         is_tax: false,
-        related_executed_id: null,
-        description
+        related_movement_id: null
       });
-      maybeCreateTax(quincenaId, account_id, amount, executed_at, responsible_id, id, programmedExpense?.name || description || 'gasto');
+
+      if (movementType === 'gasto') {
+        maybeCreateTax(quincenaId, source_account_id, amount, executed_at, responsible_id, id, programmedExpense?.name || description || 'gasto');
+      } else if (movementType === 'transferencia') {
+        maybeCreateTax(quincenaId, source_account_id, amount, executed_at, responsible_id, id, 'transferencia');
+      }
+
       Repo.save();
       closeModal();
-      toast('Gasto ejecutado', 'success');
+      toast(movementType === 'gasto' ? 'Gasto registrado' : (movementType === 'ingreso' ? 'Ingreso registrado' : 'Transferencia realizada'), 'success');
       render();
     };
   });
@@ -1229,7 +1458,7 @@ export function showExecuteExpenseModal(quincenaId, programmedExpense = null) {
 export function showProgramIncomeModal(quincenaId) {
   const incNames = Array.from(new Set([
     ...Repo.state.programmed_incomes.map(p => p.name),
-    ...Repo.state.executed_incomes.filter(i => i.description).map(i => i.description.trim())
+    ...Repo.state.movements.filter(m => m.type === 'ingreso' && m.description).map(m => m.description.trim())
   ])).filter(Boolean);
 
   openModal('Programar ingreso', `
@@ -1267,152 +1496,197 @@ export function showProgramIncomeModal(quincenaId) {
   });
 }
 
-export function showExecuteIncomeModal(quincenaId, programmedIncome = null) {
-  if (Repo.state.accounts.length === 0) {
-    toast('Primero crea al menos una cuenta', 'danger');
-    return;
-  }
-  const defaultAmt = programmedIncome ? calcProgrammedIncomeStatus(programmedIncome).pending : '';
-  const descOptions = Array.from(new Set([
-    ...Repo.state.programmed_incomes.map(p => p.name),
-    ...Repo.state.executed_incomes.filter(i => i.description).map(i => i.description.trim())
-  ])).filter(Boolean);
-
-  openModal(programmedIncome ? `Registrar ingreso: ${programmedIncome.name}` : 'Registrar ingreso', `
-    <form id="eiForm">
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">Responsable</label>
-          <select class="form-control" name="responsible_id" id="eiResp">
-            ${Repo.state.profiles.map(p => `<option value="${p.id}" ${p.id === Repo.state.current_user_id ? 'selected' : ''}>${p.name}</option>`).join('')}
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Cuenta destino</label>
-          <select class="form-control" name="account_id" id="eiAcc" required></select>
-        </div>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Descripción</label>
-        <input class="form-control" name="description" list="eiDescList" autocomplete="off" value="${programmedIncome?.name || ''}" placeholder="Escribe o selecciona..." />
-        <datalist id="eiDescList">
-          ${descOptions.map(d => `<option value="${d}"></option>`).join('')}
-        </datalist>
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">Monto (COP)</label>
-          <input class="form-control money" type="text" inputmode="numeric" name="amount" id="eiAmount" required value="${defaultAmt !== '' ? formatThousands(defaultAmt) : ''}" placeholder="0" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Fecha</label>
-          <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
-        </div>
-      </div>
-      <button class="btn btn-success" style="width:100%;" type="submit">Registrar ingreso</button>
-    </form>
-  `, (body) => {
-    const respSel = body.querySelector('#eiResp');
-    const accSel = body.querySelector('#eiAcc');
-    const amtInput = body.querySelector('#eiAmount');
-    populateOwnerAccounts(accSel, respSel.value, null, false);
-    respSel.onchange = () => populateOwnerAccounts(accSel, respSel.value, null, false);
-    attachMoneyMask(amtInput);
-
-    body.querySelector('#eiForm').onsubmit = (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const account_id = fd.get('account_id');
-      if (!account_id) {
-        toast('Selecciona una cuenta válida para este responsable', 'danger');
-        return;
-      }
-      Repo.state.executed_incomes.push({
-        id: uid('ei'),
-        quincena_id: quincenaId,
-        account_id,
-        programmed_income_id: programmedIncome?.id || null,
-        amount: parseCOPInput(fd.get('amount')),
-        executed_at: fd.get('executed_at') || todayISO(),
-        responsible_id: fd.get('responsible_id'),
-        created_by: Repo.state.current_user_id,
-        description: (fd.get('description') || '').trim()
-      });
+function promptDeleteMovement(id) {
+  const item = Repo.state.movements.find(x => x.id === id);
+  const isTransfer = item?.type === 'transferencia';
+  const isIncome = item?.type === 'ingreso';
+  const label = isTransfer
+    ? 'esta transferencia'
+    : (isIncome
+      ? 'este ingreso'
+      : `el gasto${item && item.description ? ` "${item.description}"` : ''}`);
+  showDeleteConfirmModal(
+    `¿Estás seguro que deseas deshacer y eliminar ${label}?`,
+    () => {
+      Repo.state.movements = Repo.state.movements.filter(x => x.id !== id && x.related_movement_id !== id);
       Repo.save();
-      closeModal();
-      toast('Ingreso registrado', 'success');
+      toast(isTransfer ? 'Transferencia deshecha' : (isIncome ? 'Ingreso eliminado' : 'Gasto deshecho'));
       render();
+    }
+  );
+}
+
+export function showProgrammedExpenseDetailModal(pe) {
+  if (!pe) return;
+  const q = getQuincena(pe.quincena_id);
+  const st = calcProgrammedExpenseStatus(pe);
+  const isReadOnly = q?.status === 'closed';
+  const isDraft = q?.status === 'draft';
+  const tpl = pe.template_id ? Repo.state.expense_templates.find(t => t.id === pe.template_id) : null;
+  const suggestedAccount = pe.default_account_id ? getAccount(pe.default_account_id)?.name || 'Cuenta' : 'Ninguna';
+  const executions = st.execs.length > 0 ? `
+    <div class="detail-section">
+      <div class="detail-section-title">Movimientos asociados (${st.execs.length})</div>
+      <div class="detail-list">
+        ${st.execs.map(ex => `
+          <div class="detail-exec">
+            <span>${formatDateTime(ex.executed_at)} · ${formatCOP(ex.amount)} · ${getAccount(ex.source_account_id)?.name || 'Cuenta'} · ${getProfileName(ex.responsible_id)}${ex.description ? ` · ${ex.description}` : ''}</span>
+            ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" type="button" data-detail-del-mv="${ex.id}">Deshacer</button>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+  openModal('Detalle gasto programado', `
+    <div class="detail-box">
+      ${renderDetailRow('Descripción', pe.name)}
+      ${renderDetailRow('Programado', formatCOP(pe.programmed_amount))}
+      ${renderDetailRow('Ejecutado', formatCOP(st.executedSum))}
+      ${renderDetailRow('Pendiente', formatCOP(st.pending))}
+      ${renderDetailRow('Estado', `${st.lifecycle} · ${st.execStatus}`)}
+      ${renderDetailRow('Cuenta sugerida', suggestedAccount)}
+      ${renderDetailRow('Gasto fijo', tpl?.is_fixed ? 'Sí' : 'No')}
+    </div>
+    ${executions}
+    <div class="btn-group" style="justify-content:flex-end;margin-top:16px;">
+      <button class="btn btn-outline" type="button" id="progDetailClose">Cerrar</button>
+      ${isDraft ? `<button class="btn btn-outline" type="button" id="progDetailEdit">Editar monto</button>` : (!isReadOnly ? `<button class="btn btn-primary" type="button" id="progDetailExecute">Ejecutar</button>` : '')}
+      ${!isReadOnly ? `<button class="btn btn-danger" type="button" id="progDetailDelete">Eliminar</button>` : ''}
+    </div>
+  `, (body) => {
+    body.querySelector('#progDetailClose').onclick = closeModal;
+    const editBtn = body.querySelector('#progDetailEdit');
+    if (editBtn) editBtn.onclick = () => { closeModal(); showProgramExpenseModal(pe.quincena_id, pe); };
+    const executeBtn = body.querySelector('#progDetailExecute');
+    if (executeBtn) executeBtn.onclick = () => { closeModal(); showMovementModal(pe.quincena_id, { type: 'gasto', programmedExpense: pe }); };
+    body.querySelectorAll('[data-detail-del-mv]').forEach(btn => {
+      btn.onclick = () => { closeModal(); promptDeleteMovement(btn.dataset.detailDelMv); };
+    });
+    const deleteBtn = body.querySelector('#progDetailDelete');
+    if (deleteBtn) deleteBtn.onclick = () => {
+      closeModal();
+      showDeleteConfirmModal(
+        `¿Estás seguro que deseas eliminar el gasto programado "${pe.name}"?`,
+        () => {
+          Repo.state.programmed_expenses = Repo.state.programmed_expenses.filter(x => x.id !== pe.id);
+          Repo.save();
+          toast('Gasto programado eliminado');
+          render();
+        }
+      );
     };
   });
 }
 
-export function showTransferModal(quincenaId) {
-  if (Repo.state.accounts.length < 2) {
-    toast('Necesitas al menos 2 cuentas para transferir', 'danger');
-    return;
-  }
-  openModal('Transferir entre cuentas', `
-    <form id="trForm">
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">Origen</label>
-          <select class="form-control" name="source_account_id">
-            ${Repo.state.accounts.map(a => `<option value="${a.id}">${a.name}${a.is_exempt ? '' : ' · 4x1000'}</option>`).join('')}
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Destino</label>
-          <select class="form-control" name="dest_account_id">
-            ${Repo.state.accounts.map((a, i) => `<option value="${a.id}" ${i === 1 ? 'selected' : ''}>${a.name}</option>`).join('')}
-          </select>
-        </div>
+export function showProgrammedIncomeDetailModal(pi) {
+  if (!pi) return;
+  const q = getQuincena(pi.quincena_id);
+  const st = calcProgrammedIncomeStatus(pi);
+  const isReadOnly = q?.status === 'closed';
+  const isDraft = q?.status === 'draft';
+  const executions = st.execs.length > 0 ? `
+    <div class="detail-section">
+      <div class="detail-section-title">Movimientos asociados (${st.execs.length})</div>
+      <div class="detail-list">
+        ${st.execs.map(ex => `
+          <div class="detail-exec">
+            <span>${formatDateTime(ex.executed_at)} · ${formatCOP(ex.amount)} · ${getAccount(ex.destination_account_id)?.name || 'Cuenta'} · ${getProfileName(ex.responsible_id)}${ex.description ? ` · ${ex.description}` : ''}</span>
+            ${!isReadOnly ? `<button class="btn btn-ghost btn-sm" type="button" data-detail-del-mv="${ex.id}">Deshacer</button>` : ''}
+          </div>
+        `).join('')}
       </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">Monto (COP)</label>
-          <input class="form-control" type="number" step="1" name="amount" required />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Fecha</label>
-          <input class="form-control" type="date" name="executed_at" value="${todayISO()}" />
-        </div>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Descripción</label>
-        <input class="form-control" name="description" />
-      </div>
-      <button class="btn btn-primary" style="width:100%;" type="submit">Transferir</button>
-    </form>
+    </div>
+  ` : '';
+  openModal('Detalle ingreso programado', `
+    <div class="detail-box">
+      ${renderDetailRow('Descripción', pi.name)}
+      ${renderDetailRow('Programado', formatCOP(pi.programmed_amount))}
+      ${renderDetailRow('Ejecutado', formatCOP(st.executedSum))}
+      ${renderDetailRow('Pendiente', formatCOP(st.pending))}
+      ${renderDetailRow('Estado', `${st.lifecycle} · ${st.execStatus}`)}
+    </div>
+    ${executions}
+    <div class="btn-group" style="justify-content:flex-end;margin-top:16px;">
+      <button class="btn btn-outline" type="button" id="progIncDetailClose">Cerrar</button>
+      ${!isReadOnly && !isDraft ? `<button class="btn btn-success" type="button" id="progIncDetailExecute">Registrar</button>` : ''}
+      ${!isReadOnly ? `<button class="btn btn-danger" type="button" id="progIncDetailDelete">Eliminar</button>` : ''}
+    </div>
   `, (body) => {
-    body.querySelector('#trForm').onsubmit = (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const source_account_id = fd.get('source_account_id');
-      const dest_account_id = fd.get('dest_account_id');
-      if (source_account_id === dest_account_id) {
-        toast('La cuenta origen y destino deben ser distintas', 'danger');
-        return;
-      }
-      const id = uid('tr');
-      const amount = Math.round(Number(fd.get('amount')) || 0);
-      const executed_at = fd.get('executed_at') || todayISO();
-      Repo.state.transfers.push({
-        id,
-        quincena_id: quincenaId,
-        source_account_id,
-        dest_account_id,
-        amount,
-        executed_at,
-        responsible_id: Repo.state.current_user_id,
-        created_by: Repo.state.current_user_id,
-        description: fd.get('description').trim()
-      });
-      maybeCreateTax(quincenaId, source_account_id, amount, executed_at, Repo.state.current_user_id, id, 'transferencia');
-      Repo.save();
+    body.querySelector('#progIncDetailClose').onclick = closeModal;
+    const executeBtn = body.querySelector('#progIncDetailExecute');
+    if (executeBtn) executeBtn.onclick = () => { closeModal(); showMovementModal(pi.quincena_id, { type: 'ingreso', programmedIncome: pi }); };
+    body.querySelectorAll('[data-detail-del-mv]').forEach(btn => {
+      btn.onclick = () => { closeModal(); promptDeleteMovement(btn.dataset.detailDelMv); };
+    });
+    const deleteBtn = body.querySelector('#progIncDetailDelete');
+    if (deleteBtn) deleteBtn.onclick = () => {
       closeModal();
-      toast('Transferencia realizada', 'success');
-      render();
+      showDeleteConfirmModal(
+        `¿Estás seguro que deseas eliminar el ingreso programado "${pi.name}"?`,
+        () => {
+          Repo.state.programmed_incomes = Repo.state.programmed_incomes.filter(x => x.id !== pi.id);
+          Repo.save();
+          toast('Ingreso programado eliminado');
+          render();
+        }
+      );
     };
+  });
+}
+
+export function showMovementDetailModal(movement) {
+  if (!movement) return;
+  const q = getQuincena(movement.quincena_id);
+  const isReadOnly = q?.status === 'closed';
+  const isTransfer = movement.type === 'transferencia';
+  const source = getAccount(movement.source_account_id);
+  const destination = getAccount(movement.destination_account_id);
+  const typeLabel = movement.is_tax
+    ? 'Gasto · 4x1000'
+    : (movement.type === 'gasto' ? 'Gasto' : (movement.type === 'ingreso' ? 'Ingreso' : 'Transferencia'));
+  const rows = [
+    renderDetailRow('Tipo', typeLabel),
+    renderDetailRow('Monto', formatCOP(movement.amount)),
+    renderDetailRow('Fecha y hora', formatDateTime(movement.executed_at))
+  ];
+  if (isTransfer) {
+    rows.push(renderDetailRow('Cuenta origen', source?.name || '—'));
+    rows.push(renderDetailRow('Cuenta destino', destination?.name || '—'));
+  } else if (movement.type === 'gasto') {
+    rows.push(renderDetailRow('Cuenta', source?.name || '—'));
+  } else {
+    rows.push(renderDetailRow('Cuenta', destination?.name || '—'));
+  }
+  rows.push(renderDetailRow('Responsable', getProfileName(movement.responsible_id)));
+  rows.push(renderDetailRow('Creado por', getProfileName(movement.created_by)));
+  if (movement.description) rows.push(renderDetailRow('Descripción', movement.description));
+  if (movement.programmed_expense_id) {
+    const pe = Repo.state.programmed_expenses.find(p => p.id === movement.programmed_expense_id);
+    rows.push(renderDetailRow('Gasto programado', pe ? pe.name : '—'));
+  }
+  if (movement.programmed_income_id) {
+    const pi = Repo.state.programmed_incomes.find(p => p.id === movement.programmed_income_id);
+    rows.push(renderDetailRow('Ingreso programado', pi ? pi.name : '—'));
+  }
+  if (movement.related_movement_id) {
+    const related = Repo.state.movements.find(m => m.id === movement.related_movement_id);
+    rows.push(renderDetailRow('Movimiento relacionado', related ? `${related.description || related.type} · ${formatCOP(related.amount)}` : '—'));
+  }
+  const linkedTax = Repo.state.movements.find(m => m.is_tax && m.related_movement_id === movement.id);
+  if (linkedTax) rows.push(renderDetailRow('4x1000 asociado', formatCOP(linkedTax.amount)));
+
+  openModal('Detalle del movimiento', `
+    <div class="detail-box">
+      ${rows.join('')}
+    </div>
+    <div class="btn-group" style="justify-content:flex-end;margin-top:16px;">
+      <button class="btn btn-outline" type="button" id="mvDetailClose">Cerrar</button>
+      ${!isReadOnly && !movement.is_tax ? `<button class="btn btn-danger" type="button" id="mvDetailDelete">${movement.type === 'ingreso' ? 'Eliminar' : 'Deshacer'}</button>` : ''}
+    </div>
+  `, (body) => {
+    body.querySelector('#mvDetailClose').onclick = closeModal;
+    const deleteBtn = body.querySelector('#mvDetailDelete');
+    if (deleteBtn) deleteBtn.onclick = () => { closeModal(); promptDeleteMovement(movement.id); };
   });
 }
 
@@ -1462,14 +1736,41 @@ export function bindEvents() {
   const openQ = UIState.viewingQuincenaId ? getQuincena(UIState.viewingQuincenaId) : getOpenQuincena();
   const draftQ = getDraftQuincena();
 
-  document.querySelectorAll('[data-qtab]').forEach(b => {
-    b.onclick = () => { UIState.quincenaTab = b.dataset.qtab; render(); };
-  });
-
   document.querySelectorAll('[data-qfilter]').forEach(sel => {
     sel.onchange = () => {
       const key = sel.dataset.qfilter;
-      UIState.filters[key] = sel.value;
+      UIState.filters[key] = sel.type === 'checkbox' ? sel.checked : sel.value;
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-mfilter]').forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.dataset.mfilter;
+      const value = btn.dataset.value || '';
+      const current = Array.isArray(UIState.filters[key]) ? UIState.filters[key] : [];
+      if (!value) {
+        UIState.filters[key] = [];
+      } else {
+        UIState.filters[key] = current.includes(value)
+          ? current.filter(v => v !== value)
+          : [...current, value];
+      }
+      if (key === 'movimientosPersona') {
+        const persons = UIState.filters.movimientosPersona;
+        const allowedAccountIds = Repo.state.accounts
+          .filter(a => persons.length === 0 || persons.includes(a.owner_id))
+          .map(a => a.id);
+        UIState.filters.movimientosCuenta = (UIState.filters.movimientosCuenta || [])
+          .filter(id => allowedAccountIds.includes(id));
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-programados-filter]').forEach(btn => {
+    btn.onclick = () => {
+      UIState.programadosTipo = btn.dataset.programadosFilter;
       render();
     };
   });
@@ -1484,15 +1785,88 @@ export function bindEvents() {
     };
   }
 
+  on('btnToggleMovFilters', () => {
+    UIState.movimientosFiltersOpen = !UIState.movimientosFiltersOpen;
+    render();
+  });
+
+  on('btnClearMovFilters', () => {
+    UIState.filters.movimientosPersona = [];
+    UIState.filters.movimientosCuenta = [];
+    UIState.filters.movimientosTipo = [];
+    UIState.filters.movimientos4x1000 = false;
+    render();
+  });
+
+  on('brandHome', (e) => {
+    e.preventDefault();
+    UIState.route = 'inicio';
+    UIState.viewingQuincenaId = null;
+    UIState.fabOpen = false;
+    UIState.fabProgramarOpen = false;
+    render();
+  });
+
+  on('btnVerMasMovimientos', () => {
+    UIState.route = 'movimientos';
+    UIState.fabOpen = false;
+    UIState.fabProgramarOpen = false;
+    render();
+  });
+
+  document.querySelectorAll('[data-account-user]').forEach(btn => {
+    btn.onclick = () => {
+      Repo.state.current_user_id = btn.dataset.accountUser;
+      Repo.save();
+      toast(`Usuario actual: ${getProfileName(btn.dataset.accountUser)}`);
+      render();
+    };
+  });
+
+  on('btnAccountLogout', () => hooks.doLogout());
+
+  on('btnFabToggle', () => {
+    UIState.fabOpen = !UIState.fabOpen;
+    if (!UIState.fabOpen) UIState.fabProgramarOpen = false;
+    render();
+  });
+
+  on('fabBackdrop', () => {
+    UIState.fabOpen = false;
+    UIState.fabProgramarOpen = false;
+    render();
+  });
+
+  document.querySelectorAll('[data-fab-action]').forEach(btn => {
+    btn.onclick = () => {
+      const action = btn.dataset.fabAction;
+      if (action === 'programar') {
+        UIState.fabOpen = true;
+        UIState.fabProgramarOpen = !UIState.fabProgramarOpen;
+        render();
+        return;
+      }
+      UIState.fabOpen = false;
+      UIState.fabProgramarOpen = false;
+      render();
+      if (!openQ) return;
+      if (action === 'gasto') showMovementModal(openQ.id, { type: 'gasto' });
+      else if (action === 'ingreso') showMovementModal(openQ.id, { type: 'ingreso' });
+      else if (action === 'transferencia') showMovementModal(openQ.id, { type: 'transferencia' });
+      else if (action === 'programar-gasto') showProgramExpenseModal(openQ.id);
+      else if (action === 'programar-ingreso') showProgramIncomeModal(openQ.id);
+    };
+  });
+
   on('btnNewQuincena', () => showNewQuincenaModal());
   on('btnNewQuincenaHist', () => showNewQuincenaModal());
   on('btnEditQuincena', () => openQ && showNewQuincenaModal(openQ));
-  on('btnExecSporadic', () => openQ && showExecuteExpenseModal(openQ.id));
-  on('btnExecIncome', () => openQ && showExecuteIncomeModal(openQ.id));
-  on('btnExecSporadicTab', () => openQ && showExecuteExpenseModal(openQ.id));
-  on('btnExecIncomeTab', () => openQ && showExecuteIncomeModal(openQ.id));
-  on('btnTransfer', () => openQ && showTransferModal(openQ.id));
-  on('btnTransfer2', () => openQ && showTransferModal(openQ.id));
+  on('btnExecSporadic', () => openQ && showMovementModal(openQ.id, { type: 'gasto' }));
+  on('btnExecIncome', () => openQ && showMovementModal(openQ.id, { type: 'ingreso' }));
+  on('btnTransfer', () => openQ && showMovementModal(openQ.id, { type: 'transferencia' }));
+  on('btnMovGasto', () => openQ && showMovementModal(openQ.id, { type: 'gasto' }));
+  on('btnMovIngreso', () => openQ && showMovementModal(openQ.id, { type: 'ingreso' }));
+  on('btnMovTransfer', () => openQ && showMovementModal(openQ.id, { type: 'transferencia' }));
   on('btnNewProgExp', () => openQ && showProgramExpenseModal(openQ.id));
   on('btnNewDraftExp', () => draftQ && showProgramExpenseModal(draftQ.id));
   on('btnNewProgInc', () => openQ && showProgramIncomeModal(openQ.id));
@@ -1535,7 +1909,7 @@ export function bindEvents() {
     showTypedConfirmModal('Cargar datos demo', 'Esto sobrescribe TODOS los datos actuales (en la nube si estás conectado).', 'CARGAR DEMO', () => {
       Repo.replaceAll(buildDemoState(), { force: true });
       toast('Datos demo cargados', 'success');
-      UIState.route = 'quincena';
+      UIState.route = 'inicio';
       render();
     });
   });
@@ -1554,81 +1928,70 @@ export function bindEvents() {
     });
   });
 
-  document.querySelectorAll('[data-exec-pe]').forEach(b => {
-    b.onclick = () => openQ && showExecuteExpenseModal(openQ.id, Repo.state.programmed_expenses.find(x => x.id === b.dataset.execPe));
-  });
-  document.querySelectorAll('[data-edit-pe]').forEach(b => {
-    b.onclick = () => draftQ && showProgramExpenseModal(draftQ.id, Repo.state.programmed_expenses.find(x => x.id === b.dataset.editPe));
-  });
-  document.querySelectorAll('[data-del-pe]').forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.delPe;
-      const item = Repo.state.programmed_expenses.find(x => x.id === id);
-      showDeleteConfirmModal(
-        `¿Estás seguro que deseas eliminar el gasto programado${item ? ` "${item.name}"` : ''}?`,
-        () => {
-          Repo.state.programmed_expenses = Repo.state.programmed_expenses.filter(x => x.id !== id);
-          Repo.save(); toast('Gasto programado eliminado'); render();
-        }
-      );
+  const activateCard = (el, fn) => {
+    el.onclick = fn;
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fn();
+      }
     };
+  };
+
+  document.querySelectorAll('[data-kpi]').forEach(el => {
+    activateCard(el, () => {
+      const action = el.dataset.kpi;
+      UIState.viewingQuincenaId = null;
+      UIState.fabOpen = false;
+      UIState.fabProgramarOpen = false;
+      if (action === 'total-disponible') {
+        UIState.route = 'cuentas';
+        UIState.accountOwnerFilter = 'all';
+      } else if (action === 'ingresos-ejecutados' || action === 'gastos-ejecutados') {
+        UIState.route = 'movimientos';
+        UIState.filters.movimientosPersona = [];
+        UIState.filters.movimientosCuenta = [];
+        UIState.filters.movimientosTipo = [action === 'ingresos-ejecutados' ? 'ingreso' : 'gasto'];
+        UIState.filters.movimientos4x1000 = action === 'gastos-ejecutados';
+      } else if (action === 'ingresos-programados') {
+        UIState.route = 'programados';
+        UIState.programadosTipo = 'ingreso';
+      } else if (action === 'gastos-programados') {
+        UIState.route = 'programados';
+        UIState.programadosTipo = 'gasto';
+      } else if (action === 'total-proyectado') {
+        UIState.route = 'programados';
+        UIState.programadosTipo = 'todos';
+      }
+      render();
+    });
   });
-  document.querySelectorAll('[data-exec-pi]').forEach(b => {
-    b.onclick = () => openQ && showExecuteIncomeModal(openQ.id, Repo.state.programmed_incomes.find(x => x.id === b.dataset.execPi));
+
+  document.querySelectorAll('[data-open-account]').forEach(el => {
+    activateCard(el, () => {
+      const acc = getAccount(el.dataset.openAccount);
+      if (acc) showNewAccountModal(acc);
+    });
   });
-  document.querySelectorAll('[data-del-pi]').forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.delPi;
-      const item = Repo.state.programmed_incomes.find(x => x.id === id);
-      showDeleteConfirmModal(
-        `¿Estás seguro que deseas eliminar el ingreso programado${item ? ` "${item.name}"` : ''}?`,
-        () => {
-          Repo.state.programmed_incomes = Repo.state.programmed_incomes.filter(x => x.id !== id);
-          Repo.save(); toast('Ingreso programado eliminado'); render();
-        }
-      );
-    };
+
+  document.querySelectorAll('[data-open-programmed]').forEach(el => {
+    activateCard(el, () => {
+      const id = el.dataset.programmedId;
+      if (el.dataset.openProgrammed === 'ingreso') {
+        const pi = Repo.state.programmed_incomes.find(x => x.id === id);
+        if (pi) showProgrammedIncomeDetailModal(pi);
+      } else {
+        const pe = Repo.state.programmed_expenses.find(x => x.id === id);
+        if (pe) showProgrammedExpenseDetailModal(pe);
+      }
+    });
   });
-  document.querySelectorAll('[data-del-ee]').forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.delEe;
-      const item = Repo.state.executed_expenses.find(x => x.id === id);
-      showDeleteConfirmModal(
-        `¿Estás seguro que deseas eliminar el gasto${item ? ` "${item.description || item.name || ''}"` : ''}?`,
-        () => {
-          Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.id !== id && x.related_executed_id !== id);
-          Repo.save(); toast('Ejecución deshecha'); render();
-        }
-      );
-    };
-  });
-  document.querySelectorAll('[data-del-ei]').forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.delEi;
-      showDeleteConfirmModal(
-        '¿Estás seguro que deseas eliminar este ingreso?',
-        () => {
-          Repo.state.executed_incomes = Repo.state.executed_incomes.filter(x => x.id !== id);
-          Repo.save(); toast('Ingreso eliminado'); render();
-        }
-      );
-    };
-  });
-  document.querySelectorAll('[data-del-tr]').forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.delTr;
-      showDeleteConfirmModal(
-        '¿Estás seguro que deseas deshacer y eliminar esta transferencia?',
-        () => {
-          Repo.state.transfers = Repo.state.transfers.filter(x => x.id !== id);
-          Repo.state.executed_expenses = Repo.state.executed_expenses.filter(x => x.related_executed_id !== id);
-          Repo.save(); toast('Transferencia deshecha'); render();
-        }
-      );
-    };
-  });
-  document.querySelectorAll('[data-edit-acc]').forEach(b => {
-    b.onclick = () => showNewAccountModal(getAccount(b.dataset.editAcc));
+
+  document.querySelectorAll('[data-open-movement]').forEach(el => {
+    activateCard(el, () => {
+      const mv = Repo.state.movements.find(x => x.id === el.dataset.openMovement);
+      if (mv) showMovementDetailModal(mv);
+    });
   });
   document.querySelectorAll('[data-del-tpl]').forEach(b => {
     b.onclick = () => {
@@ -1643,7 +2006,7 @@ export function bindEvents() {
     };
   });
   document.querySelectorAll('[data-view-q]').forEach(b => {
-    b.onclick = () => { UIState.viewingQuincenaId = b.dataset.viewQ; UIState.route = 'quincena'; render(); };
+    b.onclick = () => { UIState.viewingQuincenaId = b.dataset.viewQ; UIState.route = 'inicio'; render(); };
   });
   document.querySelectorAll('[data-unlock-q]').forEach(b => {
     b.onclick = () => {
@@ -1651,7 +2014,7 @@ export function bindEvents() {
       showConfirmModal(
         `Desbloquear "${q.name}"`,
         'Esto puede afectar quincenas posteriores. Al volver a cerrar se recalcularán los sobrantes.',
-        () => { unlockQuincena(q.id); UIState.route = 'quincena'; toast('Quincena desbloqueada', 'success'); render(); },
+        () => { unlockQuincena(q.id); UIState.route = 'inicio'; toast('Quincena desbloqueada', 'success'); render(); },
         'Desbloquear',
         'btn-warning'
       );
@@ -1662,11 +2025,13 @@ export function bindEvents() {
 export function render() {
   renderHeaderAndNav();
   const app = document.getElementById('app');
-  if (UIState.route === 'quincena') app.innerHTML = renderQuincenaView();
+  if (UIState.route === 'inicio' || UIState.route === 'quincena') app.innerHTML = renderQuincenaView();
   else if (UIState.route === 'cuentas') app.innerHTML = renderCuentasView();
+  else if (UIState.route === 'programados') app.innerHTML = renderProgramadosView();
+  else if (UIState.route === 'movimientos') app.innerHTML = renderMovimientosView();
+  else if (UIState.route === 'cuenta') app.innerHTML = renderCuentaView();
   else if (UIState.route === 'plantillas') app.innerHTML = renderPlantillasView();
   else if (UIState.route === 'historial') app.innerHTML = renderHistorialView();
   else if (UIState.route === 'config') app.innerHTML = renderConfigView();
   bindEvents();
 }
-

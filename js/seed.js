@@ -47,10 +47,6 @@ export function buildDemoState() {
     { id: 'pi_mig', quincena_id: 'q_open', name: 'Salario Miguel', programmed_amount: 2800000, created_by: 'miguel' }
   ];
 
-  s.executed_incomes = [
-    { id: 'ei_1', quincena_id: 'q_open', account_id: 'acc_eli_ban', programmed_income_id: 'pi_eli', amount: 2400000, executed_at: '2026-12-16', responsible_id: 'eli', created_by: 'eli', description: 'Pago nómina' }
-  ];
-
   s.programmed_expenses = [
     { id: 'pe_arr', quincena_id: 'q_open', template_id: 'tpl_arr', name: 'Arriendo', programmed_amount: 1600000, default_account_id: 'acc_mig_ban', created_by: 'miguel' },
     { id: 'pe_int', quincena_id: 'q_open', template_id: 'tpl_int', name: 'Internet', programmed_amount: 95000, default_account_id: 'acc_eli_ban', created_by: 'eli' },
@@ -70,19 +66,50 @@ export function buildDemoState() {
     });
   });
 
-  s.executed_expenses = [
-    { id: 'ee_1', quincena_id: 'q_open', account_id: 'acc_eli_ban', programmed_expense_id: 'pe_mer', amount: 320000, executed_at: '2026-12-18', responsible_id: 'miguel', created_by: 'eli', photo_url: null, is_tax: false, related_executed_id: null, description: 'Compra D1 y Fruver' },
-    { id: 'ee_2', quincena_id: 'q_open', account_id: 'acc_eli_nu', programmed_expense_id: null, amount: 85000, executed_at: '2026-12-20', responsible_id: 'eli', created_by: 'eli', photo_url: null, is_tax: false, related_executed_id: null, description: 'Cena esporádica' },
-    { id: 'ee_2_tax', quincena_id: 'q_open', account_id: 'acc_eli_nu', programmed_expense_id: null, amount: Math.round(85000 * 0.004), executed_at: '2026-12-20', responsible_id: 'eli', created_by: 'eli', photo_url: null, is_tax: true, related_executed_id: 'ee_2', description: '4x1000 automático' }
+  s.movements = [
+    {
+      id: 'ei_1', quincena_id: 'q_open', type: 'ingreso',
+      source_account_id: null, destination_account_id: 'acc_eli_ban',
+      amount: 2400000, executed_at: '2026-12-16T08:00', responsible_id: 'eli', created_by: 'eli',
+      description: 'Pago nómina', programmed_expense_id: null, programmed_income_id: 'pi_eli',
+      photo_url: null, is_tax: false, related_movement_id: null
+    },
+    {
+      id: 'ee_1', quincena_id: 'q_open', type: 'gasto',
+      source_account_id: 'acc_eli_ban', destination_account_id: null,
+      amount: 320000, executed_at: '2026-12-18T10:30', responsible_id: 'miguel', created_by: 'eli',
+      description: 'Compra D1 y Fruver', programmed_expense_id: 'pe_mer', programmed_income_id: null,
+      photo_url: null, is_tax: false, related_movement_id: null
+    },
+    {
+      id: 'ee_2', quincena_id: 'q_open', type: 'gasto',
+      source_account_id: 'acc_eli_nu', destination_account_id: null,
+      amount: 85000, executed_at: '2026-12-20T19:15', responsible_id: 'eli', created_by: 'eli',
+      description: 'Cena esporádica', programmed_expense_id: null, programmed_income_id: null,
+      photo_url: null, is_tax: false, related_movement_id: null
+    },
+    {
+      id: 'ee_2_tax', quincena_id: 'q_open', type: 'gasto',
+      source_account_id: 'acc_eli_nu', destination_account_id: null,
+      amount: Math.round(85000 * 0.004), executed_at: '2026-12-20T19:15', responsible_id: 'eli', created_by: 'eli',
+      description: '4x1000 automático', programmed_expense_id: null, programmed_income_id: null,
+      photo_url: null, is_tax: true, related_movement_id: 'ee_2'
+    },
+    {
+      id: 'tr_1', quincena_id: 'q_open', type: 'transferencia',
+      source_account_id: 'acc_mig_neq', destination_account_id: 'acc_eli_ban',
+      amount: 100000, executed_at: '2026-12-21T11:45', responsible_id: 'miguel', created_by: 'miguel',
+      description: 'Aporte mercado', programmed_expense_id: null, programmed_income_id: null,
+      photo_url: null, is_tax: false, related_movement_id: null
+    },
+    {
+      id: 'tr_1_tax', quincena_id: 'q_open', type: 'gasto',
+      source_account_id: 'acc_mig_neq', destination_account_id: null,
+      amount: Math.round(100000 * 0.004), executed_at: '2026-12-21T11:45', responsible_id: 'miguel', created_by: 'miguel',
+      description: '4x1000 por transferencia', programmed_expense_id: null, programmed_income_id: null,
+      photo_url: null, is_tax: true, related_movement_id: 'tr_1'
+    }
   ];
-
-  s.transfers = [
-    { id: 'tr_1', quincena_id: 'q_open', source_account_id: 'acc_mig_neq', dest_account_id: 'acc_eli_ban', amount: 100000, executed_at: '2026-12-21', responsible_id: 'miguel', created_by: 'miguel', description: 'Aporte mercado' }
-  ];
-  s.executed_expenses.push({
-    id: 'tr_1_tax', quincena_id: 'q_open', account_id: 'acc_mig_neq', programmed_expense_id: null, amount: Math.round(100000 * 0.004), executed_at: '2026-12-21', responsible_id: 'miguel', created_by: 'miguel', photo_url: null, is_tax: true, related_executed_id: 'tr_1', description: '4x1000 por transferencia'
-  });
 
   return s;
 }
-

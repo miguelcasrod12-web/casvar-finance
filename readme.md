@@ -4,10 +4,10 @@ Aplicación web responsive (mobile-first) para gestionar el presupuesto quincena
 
 ## Características implementadas en v0.1
 - **Quincenas manuales**: Una quincena `open` (activa) y una `draft` (borrador). Al cerrar la activa, se bloquea, calcula sobrantes por cuenta, promueve el borrador a activa y crea un nuevo borrador instanciando los gastos fijos (`is_fixed = true`).
-- **Programado vs. Ejecutado**: Gastos e ingresos programados sin cuenta; ejecuciones con cuenta, responsable (`responsible_id`) y trazabilidad (`created_by`). Múltiples ejecuciones por programado.
+- **Programado vs. Ejecutado**: Gastos e ingresos programados sin cuenta; movimientos reales unificados en `Repo.state.movements` con `type: gasto | ingreso | transferencia`, responsable (`responsible_id`) y trazabilidad (`created_by`). Múltiples ejecuciones por programado.
 - **Estados dinámicos**: `borrador`, `activo`, `precerrado`, `cerrado` y progreso `pendiente`, `parcial`, `completo`, `excedido`.
-- **4x1000 automático**: Aplicado a gastos ejecutados y transferencias salientes desde cuentas no exentas, como gasto separado (`is_tax = true`, `related_executed_id`).
-- **Transferencias**: Entre cuentas de cualquier propietario, sin afectar el presupuesto de gastos/ingresos.
+- **4x1000 automático**: Aplicado a gastos ejecutados y transferencias salientes desde cuentas no exentas, como gasto separado (`is_tax = true`, `related_movement_id`).
+- **Transferencias**: Entre cuentas de cualquier propietario, sin afectar el presupuesto de gastos/ingresos; se registran desde el mismo formulario de movimientos.
 - **Historial**: Quincenas cerradas en solo lectura con opción de desbloquear con confirmación.
 - **Datos demo**: Botón para cargar y borrar datos de prueba.
 

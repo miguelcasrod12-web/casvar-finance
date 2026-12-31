@@ -36,24 +36,26 @@ export function ensureQuincenaAccount(quincenaId, accountId, defaultOpening = nu
 
 export function calcAccountSummary(quincenaId, accountId) {
   const opening = getOpeningBalance(quincenaId, accountId);
-  const incomes = Repo.state.executed_incomes
-    .filter(e => e.quincena_id === quincenaId && e.account_id === accountId)
+  const movements = Repo.state.movements.filter(m => m.quincena_id === quincenaId);
+
+  const incomes = movements
+    .filter(m => m.type === 'ingreso' && m.destination_account_id === accountId)
     .reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-  const expenses = Repo.state.executed_expenses
-    .filter(e => e.quincena_id === quincenaId && e.account_id === accountId)
+  const expenses = movements
+    .filter(m => m.type === 'gasto' && m.source_account_id === accountId)
     .reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-  const taxExpenses = Repo.state.executed_expenses
-    .filter(e => e.quincena_id === quincenaId && e.account_id === accountId && e.is_tax)
+  const taxExpenses = movements
+    .filter(m => m.type === 'gasto' && m.source_account_id === accountId && m.is_tax)
     .reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-  const transfersOut = Repo.state.transfers
-    .filter(t => t.quincena_id === quincenaId && t.source_account_id === accountId)
+  const transfersOut = movements
+    .filter(m => m.type === 'transferencia' && m.source_account_id === accountId)
     .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
-  const transfersIn = Repo.state.transfers
-    .filter(t => t.quincena_id === quincenaId && t.dest_account_id === accountId)
+  const transfersIn = movements
+    .filter(m => m.type === 'transferencia' && m.destination_account_id === accountId)
     .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
   const disponible_real = opening + incomes - expenses - transfersOut + transfersIn;
@@ -62,7 +64,7 @@ export function calcAccountSummary(quincenaId, accountId) {
 
 export function calcProgrammedExpenseStatus(pe) {
   const q = getQuincena(pe.quincena_id);
-  const execs = Repo.state.executed_expenses.filter(e => e.programmed_expense_id === pe.id && !e.is_tax);
+  const execs = Repo.state.movements.filter(m => m.type === 'gasto' && m.programmed_expense_id === pe.id && !m.is_tax);
   const executedSum = execs.reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const prog = Number(pe.programmed_amount) || 0;
   const pending = Math.max(0, prog - executedSum);
@@ -83,7 +85,7 @@ export function calcProgrammedExpenseStatus(pe) {
 
 export function calcProgrammedIncomeStatus(pi) {
   const q = getQuincena(pi.quincena_id);
-  const execs = Repo.state.executed_incomes.filter(e => e.programmed_income_id === pi.id);
+  const execs = Repo.state.movements.filter(m => m.type === 'ingreso' && m.programmed_income_id === pi.id);
   const executedSum = execs.reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const prog = Number(pi.programmed_amount) || 0;
   const pending = Math.max(0, prog - executedSum);
@@ -167,19 +169,22 @@ export function maybeCreateTax(quincenaId, accountId, baseAmount, executedAt, re
   const taxAmount = Math.round(baseAmount * rate);
   if (taxAmount <= 0) return;
 
-  Repo.state.executed_expenses.push({
+  Repo.state.movements.push({
     id: uid('tax'),
     quincena_id: quincenaId,
-    account_id: accountId,
-    programmed_expense_id: null,
+    type: 'gasto',
+    source_account_id: accountId,
+    destination_account_id: null,
     amount: taxAmount,
     executed_at: executedAt,
     responsible_id: responsibleId,
     created_by: Repo.state.current_user_id,
+    description: `4x1000 automático (${label})`,
+    programmed_expense_id: null,
+    programmed_income_id: null,
     photo_url: null,
     is_tax: true,
-    related_executed_id: relatedId,
-    description: `4x1000 automático (${label})`
+    related_movement_id: relatedId
   });
 }
 
@@ -269,4 +274,3 @@ export function unlockQuincena(quincenaId) {
   q.closed_at = null;
   Repo.save();
 }
-
