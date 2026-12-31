@@ -1,4 +1,4 @@
-const CACHE_NAME = 'casvar-finance-v1';
+const CACHE_NAME = 'casvar-finance-v2';
 const APP_SHELL = [
   './',
   './index.html',

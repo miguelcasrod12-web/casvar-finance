@@ -68,7 +68,7 @@ No existen `package.json`, tests ni build step: todo se sirve directamente.
 - Por cuenta: saldo inicial/apertura, ingresos, gastos (incluye 4x1000), transferencias y **disponible real**.
 - Por persona (propietario de cuentas): ingresos, gastos y disponible real.
 - Globales: disponible, ingresos y gastos ejecutados.
-- **Total proyectado** (`calcQuincenaTotals.totalProyectado`): ingresos ejecutados + ingresos programados sin ejecutar − gastos ejecutados − gastos programados sin ejecutar. Nota: actualmente no incluye el saldo de apertura/acumulado; revisar antes de cambiar su definición.
+- **Total proyectado** (`calcQuincenaTotals.totalProyectado`): ingresos ejecutados + ingresos programados sin ejecutar − gastos ejecutados − gastos programados sin ejecutar. **Regla confirmada por negocio:** es intencional que mida **solo la quincena actual**; **no** debe incluir el saldo de apertura/acumulado ni el `globalDisponible`.
 
 ### Plantillas y cuentas
 - Plantillas de gasto (`expense_templates`) con `is_fixed`, monto default y cuenta sugerida. Comportamiento **many2one**: al programar un gasto con un nombre existente se reutiliza la plantilla; si no existe, se crea automáticamente.
